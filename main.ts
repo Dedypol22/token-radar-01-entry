@@ -31,7 +31,6 @@ interface FitResult {
   a: number;
   b: number;
   c: number;
-  d: number;
   categoryOffsets: Record<string, number>;
   r2_walkforward: number;
   mae_walkforward: number;
@@ -57,11 +56,11 @@ interface RowData {
     intercept: number;
     tvl_term: number;
     growth_term: number;
-    age_term: number;
     category_offset: number;
   };
   farm_steps: string[];
   lane: string;
+  is_watchlist: boolean;
 }
 
 function parseDate(dateStr: string | null): Date | null {
@@ -140,6 +139,44 @@ function medianLogError(yTrue: number[], yPred: number[]): number {
   errors.sort((a, b) => a - b);
   const mid = Math.floor(errors.length / 2);
   return errors.length % 2 === 0 ? (errors[mid - 1] + errors[mid]) / 2 : errors[mid];
+}
+
+function fitRegression(data: { lnTvl: number; growth: number; lnMcap: number; category: string }[]): {
+  coefficients: number[];
+  categoryOffsets: Record<string, number>;
+} {
+  const X = data.map(d => [1, d.lnTvl, d.growth]);
+  const y = data.map(d => d.lnMcap);
+  const coefficients = olsFit(X, y);
+  const residuals = data.map((_, i) => y[i] - predict(coefficients, X[i]));
+  const catResiduals: Record<string, number[]> = {};
+  data.forEach((d, i) => {
+    if (!catResiduals[d.category]) catResiduals[d.category] = [];
+    catResiduals[d.category].push(residuals[i]);
+  });
+
+  const categoryOffsets: Record<string, number> = {};
+  for (const [category, categoryResiduals] of Object.entries(catResiduals)) {
+    if (categoryResiduals.length >= 3) {
+      const shrink = categoryResiduals.length / (categoryResiduals.length + 5);
+      categoryOffsets[category] = clamp(mean(categoryResiduals) * shrink, -0.5, 0.5);
+    } else {
+      categoryOffsets[category] = 0;
+    }
+  }
+  return { coefficients, categoryOffsets };
+}
+
+function isBoardEligible(protocol: Protocol): boolean {
+  const category = (protocol.category || '').toLowerCase();
+  const excludedCategories = new Set([
+    'bridge', 'canonical bridge', 'liquid staking', 'liquid restaking', 'restaked btc', 'cex'
+  ]);
+  if (excludedCategories.has(category)) return false;
+  if (/^(binance|coinbase|bybit|kraken|bitget|okx|bitfinex|gemini)/i.test(protocol.name)) return false;
+  if (/\b(wrapped|staked|staking)\b/i.test(protocol.name)) return false;
+  if (/\s+v?\d+(?:\.\d+)?$/i.test(protocol.name)) return false;
+  return true;
 }
 
 function getCategoryFamily(category: string | null): string {
@@ -255,30 +292,8 @@ function computeModel(snapshot: Snapshot): FitResult {
     };
   });
   
-  const X = fitData.map(d => [1, d.lnTvl, d.growth, d.ageYears]);
-  const y = fitData.map(d => d.lnMcap);
-  const coeffs = olsFit(X, y);
-  const [a, b, c, d] = coeffs;
-  
-  const residuals = fitData.map((fd, i) => y[i] - predict(coeffs, X[i]));
-  const catResiduals: Record<string, number[]> = {};
-  fitData.forEach((fd, i) => {
-    const cat = fd.category;
-    if (!catResiduals[cat]) catResiduals[cat] = [];
-    catResiduals[cat].push(residuals[i]);
-  });
-  
-  const categoryOffsets: Record<string, number> = {};
-  for (const [cat, res] of Object.entries(catResiduals)) {
-    if (res.length >= 3) {
-      const rawOffset = mean(res);
-      const shrink = res.length / (res.length + 5);
-      const offset = clamp(rawOffset * shrink, -0.5, 0.5);
-      categoryOffsets[cat] = offset;
-    } else {
-      categoryOffsets[cat] = 0;
-    }
-  }
+  const { coefficients: coeffs, categoryOffsets } = fitRegression(fitData);
+  const [a, b, c] = coeffs;
   
   const medianAge = fitData.length > 0 
     ? mean(fitData.map(fd => fd.ageYears)) 
@@ -327,13 +342,9 @@ function computeModel(snapshot: Snapshot): FitResult {
   
   let r2_wf = 0, mae_wf = 0;
   if (trainData.length > 4 && testData.length > 0) {
-    const XTrain = trainData.map(d => [1, d.lnTvl, d.growth, d.ageYears]);
-    const yTrain = trainData.map(d => d.lnMcap);
-    const coeffsTrain = olsFit(XTrain, yTrain);
-    
-    const XTest = testData.map(d => [1, d.lnTvl, d.growth, d.ageYears]);
+    const { coefficients: coeffsTrain, categoryOffsets: offsetsTrain } = fitRegression(trainData);
     const yTest = testData.map(d => d.lnMcap);
-    const yPred = XTest.map(x => predict(coeffsTrain, x));
+    const yPred = testData.map(d => predict(coeffsTrain, [1, d.lnTvl, d.growth]) + (offsetsTrain[d.category] ?? 0));
     
     r2_wf = rSquared(yTest, yPred);
     mae_wf = medianLogError(
@@ -348,11 +359,10 @@ function computeModel(snapshot: Snapshot): FitResult {
     const looTrue: number[] = [];
     for (let i = 0; i < fitData.length; i++) {
       const trainIdx = fitData.map((_, j) => j).filter(j => j !== i);
-      const XTrain = trainIdx.map(j => [1, fitData[j].lnTvl, fitData[j].growth, fitData[j].ageYears]);
-      const yTrain = trainIdx.map(j => fitData[j].lnMcap);
-      const coeffsTrain = olsFit(XTrain, yTrain);
-      const xTest = [1, fitData[i].lnTvl, fitData[i].growth, fitData[i].ageYears];
-      looPreds.push(predict(coeffsTrain, xTest));
+      const trainData = trainIdx.map(j => fitData[j]);
+      const { coefficients: coeffsTrain, categoryOffsets: offsetsTrain } = fitRegression(trainData);
+      const test = fitData[i];
+      looPreds.push(predict(coeffsTrain, [1, test.lnTvl, test.growth]) + (offsetsTrain[test.category] ?? 0));
       looTrue.push(fitData[i].lnMcap);
     }
     r2_loo = rSquared(looTrue, looPreds);
@@ -363,7 +373,7 @@ function computeModel(snapshot: Snapshot): FitResult {
   }
   
   return {
-    a, b, c, d,
+    a, b, c,
     categoryOffsets,
     r2_walkforward: r2_wf,
     mae_walkforward: mae_wf,
@@ -395,11 +405,9 @@ function getOdds(protocol: Protocol, model: FitResult, medianAge: number, asOf: 
 function predictMcap(protocol: Protocol, model: FitResult, medianAge: number, asOf: Date): number {
   const lnTvl = Math.log(protocol.tvl_usd);
   const growth = clamp(protocol.change_7d ?? 0, -50, 200) / 100;
-  const listedAt = protocol.listed_at ? parseDate(protocol.listed_at) : null;
-  const ageYears = listedAt ? daysBetween(listedAt, asOf) / 365.25 : medianAge;
   const catOffset = model.categoryOffsets[protocol.category || 'Unknown'] ?? 0;
   
-  const lnPred = model.a + model.b * lnTvl + model.c * growth + model.d * ageYears + catOffset;
+  const lnPred = model.a + model.b * lnTvl + model.c * growth + catOffset;
   return Math.exp(lnPred);
 }
 
@@ -419,8 +427,16 @@ function buildRows(snapshot: Snapshot, model: FitResult): RowData[] {
   
   const watchlistProtocols = preToken.filter(p => watchlistSet.has(p.slug));
   const nonWatchlistPreToken = preToken.filter(p => !watchlistSet.has(p.slug));
+  if (watchlistProtocols.length !== snapshot.watchlist.length || watchlistProtocols.some(p => !watchlistSet.has(p.slug))) {
+    throw new Error(`Expected all ${snapshot.watchlist.length} watchlist protocols to be pre-token board rows`);
+  }
+  if (watchlistProtocols.some(p => !isBoardEligible(p))) {
+    throw new Error('A watchlist protocol violates the board eligibility exclusions');
+  }
+
+  const eligibleNonWatchlist = nonWatchlistPreToken.filter(isBoardEligible);
   
-  const scored = nonWatchlistPreToken.map(p => {
+  const scored = eligibleNonWatchlist.map(p => {
     const predMcap = predictMcap(p, model, medianAge, asOf);
     const odds = getOdds(p, model, medianAge, asOf);
     const implied = Math.round(predMcap * odds);
@@ -428,7 +444,10 @@ function buildRows(snapshot: Snapshot, model: FitResult): RowData[] {
   });
   
   scored.sort((a, b) => b.implied - a.implied);
-  const topNonWatchlist = scored.slice(0, 260);
+  const topNonWatchlist = scored;
+  if (watchlistProtocols.length !== 40) {
+    throw new Error(`Expected all 40 watchlist rows; got ${watchlistProtocols.length}`);
+  }
   
   const allProtocols = [...watchlistProtocols, ...topNonWatchlist.map(s => s.protocol)];
   
@@ -448,7 +467,6 @@ function buildRows(snapshot: Snapshot, model: FitResult): RowData[] {
       intercept: model.a,
       tvl_term: model.b * lnTvl,
       growth_term: model.c * growth,
-      age_term: model.d * ageYears,
       category_offset: catOffset
     };
     
@@ -469,7 +487,8 @@ function buildRows(snapshot: Snapshot, model: FitResult): RowData[] {
       pred_mcap_usd: Math.round(predMcap),
       breakdown,
       farm_steps: farmSteps,
-      lane
+      lane,
+      is_watchlist: watchlistSet.has(p.slug)
     };
   });
   
@@ -486,7 +505,12 @@ function buildRows(snapshot: Snapshot, model: FitResult): RowData[] {
     row.implied_value_usd = Math.max(1, row.implied_value_usd);
   });
   
-  return rows.map((row, i) => ({ ...row, rank: i + 1 }));
+  const rankedRows = rows.map((row, i) => ({ ...row, rank: i + 1 }));
+  const watchlistRows = rankedRows.filter(row => row.is_watchlist).length;
+  if (rankedRows.length < 100 || rankedRows.length > 4000 || watchlistRows !== 40) {
+    throw new Error(`Board gate failed: expected 100–4000 rows and 40/40 watchlist coverage; got ${rankedRows.length} rows and ${watchlistRows}/40 watchlist`);
+  }
+  return rankedRows;
 }
 
 function writeDataJs(rows: RowData[], model: FitResult, snapshot: Snapshot, outputDir: string): void {
@@ -513,7 +537,7 @@ function writeDataJs(rows: RowData[], model: FitResult, snapshot: Snapshot, outp
   
   const data = {
     model: {
-      coefficients: { a: model.a, b: model.b, c: model.c, d: model.d },
+      coefficients: { a: model.a, b: model.b, c: model.c },
       categoryOffsets: model.categoryOffsets,
       r2_walkforward: model.r2_walkforward,
       mae_walkforward: model.mae_walkforward,
@@ -522,6 +546,8 @@ function writeDataJs(rows: RowData[], model: FitResult, snapshot: Snapshot, outp
       n_fit: model.n_fit,
       n_protocols: snapshot.protocols.length,
       watchlist: snapshot.watchlist.length,
+      watchlist_rows: rows.filter(r => snapshot.watchlist.includes(r.slug)).length,
+      board_excluded_count: snapshot.protocols.filter(p => p.gecko_id === null && p.symbol === null && (p.mcap_usd === null || p.mcap_usd === 0) && !snapshot.watchlist.includes(p.slug) && !isBoardEligible(p)).length,
       global_launch_rate: model.global_launch_rate,
       odds_table: model.odds_table
     },

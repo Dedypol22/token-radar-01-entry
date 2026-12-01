@@ -199,9 +199,8 @@
           <dt>Intercept (a)</dt><dd>${row.breakdown.intercept.toFixed(4)}</dd>
           <dt>TVL term (b·ln TVL)</dt><dd>${row.breakdown.tvl_term.toFixed(4)}</dd>
           <dt>Growth term (c·growth)</dt><dd>${row.breakdown.growth_term.toFixed(4)}</dd>
-          <dt>Age term (d·age)</dt><dd>${row.breakdown.age_term.toFixed(4)}</dd>
           <dt>Category offset</dt><dd>${row.breakdown.category_offset.toFixed(4)}</dd>
-          <dt>ln(pred_mcap)</dt><dd>${(row.breakdown.intercept + row.breakdown.tvl_term + row.breakdown.growth_term + row.breakdown.age_term + row.breakdown.category_offset).toFixed(4)}</dd>
+          <dt>ln(pred_mcap)</dt><dd>${(row.breakdown.intercept + row.breakdown.tvl_term + row.breakdown.growth_term + row.breakdown.category_offset).toFixed(4)}</dd>
           <dt>pred_mcap = exp(ln)</dt><dd>${fmtUsd(row.pred_mcap_usd)}</dd>
           <dt>implied = pred_mcap × odds</dt><dd>${fmtUsd(row.pred_mcap_usd)} × ${row.odds.toFixed(3)} = ${fmtUsd(row.implied_value_usd)}</dd>
         </dl>
@@ -214,8 +213,9 @@
       </div>
       <div class="detail-section methodology">
         <h3>Methodology & Disclaimer</h3>
-        <p><strong>Value model:</strong> OLS fit of ln(mcap) = a + b·ln(TVL) + c·growth + d·age on token-bearing protocols (${model.n_fit} fit). Category offsets shrunk by n/(n+5), capped ±0.5.</p>
-        <p><strong>Validation:</strong> Walk-forward (oldest 70% → newest 30%): R²=${model.r2_walkforward.toFixed(3)}, median |log error|=${model.mae_walkforward.toFixed(3)}. Leave-one-out: R²=${model.r2_loo.toFixed(3)}, median |log error|=${model.mae_loo.toFixed(3)}.</p>
+        <p><strong>Value model:</strong> OLS fit of ln(mcap) = a + b·ln(TVL) + c·growth on token-bearing protocols (${model.n_fit} fit), with growth = clamp(change_7d ?? 0, -50, 200)/100. Category offsets are mean residuals shrunk by n/(n+5), capped ±0.5; categories with fewer than 3 protocols get 0. Age is excluded from regression but remains in the TVL × age token-odds bands, where odds rise with age in the peers' record (older cohorts launch more often); the odds term therefore favours long-running pre-token protocols.</p>
+        <p><strong>Validation:</strong> Walk-forward (oldest 70% → newest 30%): R²=${model.r2_walkforward.toFixed(3)}, median |log error|=${model.mae_walkforward.toFixed(3)}. Leave-one-out: R²=${model.r2_loo.toFixed(3)}, median |log error|=${model.mae_loo.toFixed(3)}. Negative walk-forward R² means the newest-listed cohort reprices relative to older protocols, so this fit underperforms predicting its test-set mean.</p>
+        <p><strong>Board eligibility:</strong> All watchlist rows plus the highest-implied-value eligible non-watchlist pre-token protocols; non-watchlist exclusions follow the watchlist rules except TVL floor: Bridge/Canonical Bridge, Liquid Staking/Restaking, Restaked BTC, CEX, named exchange brands, wrapped/staked/staking names, and version-suffixed names.</p>
         <p><strong>Token odds:</strong> Per TVL/age band from peers' launch record: odds = (launched + 2·global_rate) / (total + 2), clamped [0.02, 0.95]. Global launch rate: ${(model.global_launch_rate * 100).toFixed(1)}%.</p>
         <p><strong>Implied value:</strong> round(pred_mcap × odds). This is this entry's own claim, not make.fun's.</p>
         <p><strong>Farm steps:</strong> Concrete, costed, timed actions parameterised by category and chains. Gas estimates: Ethereum $2–15/tx, L2s $0.10–1/tx, Solana $0.01/tx, BSC $0.20–1/tx, other EVM $0.10–2/tx.</p>
@@ -239,12 +239,19 @@
     document.getElementById('r2Loo').textContent = model.r2_loo.toFixed(3);
     document.getElementById('maeLoo').textContent = model.mae_loo.toFixed(3);
     document.getElementById('nProtocols').textContent = model.n_protocols;
-    document.getElementById('nWatchlist').textContent = state.rows.filter(r => data.model.watchlist > 0 && r.rank <= 300).length; // simplified
+    document.getElementById('nWatchlist').textContent = state.rows.filter(r => r.is_watchlist).length;
     document.getElementById('watchlistTotal').textContent = model.watchlist;
+    document.getElementById('boardExcluded').textContent = model.board_excluded_count;
     document.getElementById('globalRate').textContent = (model.global_launch_rate * 100).toFixed(1) + '%';
     
-    const oddsFall = Object.values(model.odds_table).every((v, i, arr) => i === 0 || v <= arr[i-1] + 0.01);
-    document.getElementById('oddsFall').textContent = oddsFall ? 'Yes' : 'No';
+    const ageGroups = { '<1': [], '1-2': [], '2-4': [], '>=4': [] };
+    for (const [key, val] of Object.entries(model.odds_table)) {
+      const age = key.split('|')[1];
+      if (ageGroups[age]) ageGroups[age].push(val);
+    }
+    const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+    const rise = mean(ageGroups['>=4']) > mean(ageGroups['<1']);
+    document.getElementById('oddsRise').textContent = rise ? 'Yes' : 'No';
   }
   
   if (document.readyState === 'loading') {

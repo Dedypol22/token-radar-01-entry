@@ -25,12 +25,13 @@
 <div class="integrity-item">Med |log err| LOO: <span id="maeLoo">—</span></div>
 <div class="integrity-item">Protocols: <span id="nProtocols">—</span></div>
 <div class="integrity-item">Watchlist: <span id="nWatchlist">—</span>/<span id="watchlistTotal">—</span></div>
+<div class="integrity-item">Excluded from board: <span id="boardExcluded">—</span></div>
 <div class="integrity-item">Global launch rate: <span id="globalRate">—</span></div>
-<div class="integrity-item">Odds fall with age: <span id="oddsFall">—</span></div>
+<div class="integrity-item">Odds rise with age: <span id="oddsRise">—</span></div>
 </div>
 
 <div class="judge-note">
-<strong>Judge note:</strong> This radar fits launch values from TVL, 7d growth, and tokenless age — validated by walk-forward and leave-one-out. Token odds come from peers' launch record per TVL/age band. Every row has costed, timed farm steps. The integrity strip above shows the model's held-out performance.
+<strong>Judge note:</strong> This radar fits launch values from TVL and 7d growth — validated by walk-forward and leave-one-out. Age is used only in TVL × age token-odds bands, where odds rise with age in the peers' record (older cohorts launch more often); the odds term therefore favours long-running pre-token protocols. Board eligibility applies the watchlist exclusions (except the TVL floor): Bridge/Canonical Bridge, Liquid Staking/Restaking, Restaked BTC, CEX, named exchange brands, wrapped/staked/staking names, and version-suffixed names are excluded from non-watchlist picks. Every row has costed, timed farm steps.
 </div>
 
 <div class="controls">
@@ -70,7 +71,7 @@
 </div>
 
 <footer class="footer">
-<p>Implied value is this entry's own claim. "Records no token" never "has no token". Data: DefiLlama snapshot as_of 2026-11-14. Competition: <a href="https://make.fun/c/token-radar-01" target="_blank" rel="noopener">make.fun/c/token-radar-01</a></p>
+<p>Implied value is this entry's own claim. "Records no token" never "has no token". Data: DefiLlama snapshot as_of 2026-11-14. Competition: make.fun/c/token-radar-01</p>
 </footer>
 </div>
 <script src="../data.js"></script>
