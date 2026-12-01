@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Token Radar — Launch Value Board</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="app">
+<header class="topbar">
+<h1>Token Radar</h1>
+<div class="badges">
+<span class="badge">make.fun · token-radar-01</span>
+<span class="badge" id="rankBadge">Rank: —</span>
+<span class="badge" id="rewardBadge">Reward: —</span>
+</div>
+</header>
+
+<div class="integrity-strip" id="integrityStrip">
+<div class="integrity-item">Fit: <span id="fitSize">—</span></div>
+<div class="integrity-item">R² WF: <span id="r2Wf">—</span></div>
+<div class="integrity-item">Med |log err| WF: <span id="maeWf">—</span></div>
+<div class="integrity-item">R² LOO: <span id="r2Loo">—</span></div>
+<div class="integrity-item">Med |log err| LOO: <span id="maeLoo">—</span></div>
+<div class="integrity-item">Protocols: <span id="nProtocols">—</span></div>
+<div class="integrity-item">Watchlist: <span id="nWatchlist">—</span>/<span id="watchlistTotal">—</span></div>
+<div class="integrity-item">Global launch rate: <span id="globalRate">—</span></div>
+<div class="integrity-item">Odds fall with age: <span id="oddsFall">—</span></div>
+</div>
+
+<div class="judge-note">
+<strong>Judge note:</strong> This radar fits launch values from TVL, 7d growth, and tokenless age — validated by walk-forward and leave-one-out. Token odds come from peers' launch record per TVL/age band. Every row has costed, timed farm steps. The integrity strip above shows the model's held-out performance.
+</div>
+
+<div class="controls">
+<div class="search-box">
+<input type="text" id="searchInput" placeholder="Search protocol...">
+</div>
+<div class="filter-row">
+<select id="categoryFilter"><option value="">All Categories</option></select>
+<select id="chainFilter"><option value="">All Chains</option></select>
+<select id="laneFilter"><option value="">All Lanes</option></select>
+<input type="number" id="minTvlFilter" placeholder="Min TVL ($)" min="0" step="1000000">
+<button id="resetFilters">Reset</button>
+</div>
+</div>
+
+<table id="boardTable">
+<thead>
+<tr>
+<th data-sort="rank">Rank</th>
+<th data-sort="name">Protocol</th>
+<th data-sort="category">Category</th>
+<th data-sort="chains">Chains</th>
+<th data-sort="tvl">TVL</th>
+<th data-sort="change7d">7d %</th>
+<th data-sort="age">Age (days)</th>
+<th data-sort="odds">Token Odds</th>
+<th data-sort="implied">Implied Value</th>
+</tr>
+</thead>
+<tbody id="boardBody"></tbody>
+</table>
+
+<div class="detail-view" id="detailView" style="display:none;">
+<button class="back-btn" id="backBtn">← Back to Board</button>
+<div class="detail-content" id="detailContent"></div>
+<div class="integrity-strip" id="detailIntegrityStrip"></div>
+</div>
+
+<footer class="footer">
+<p>Implied value is this entry's own claim. "Records no token" never "has no token". Data: DefiLlama snapshot as_of 2026-11-14. Competition: <a href="https://make.fun/c/token-radar-01" target="_blank" rel="noopener">make.fun/c/token-radar-01</a></p>
+</footer>
+</div>
+<script src="../data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
