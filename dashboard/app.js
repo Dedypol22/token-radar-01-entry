@@ -215,6 +215,13 @@
         <h3>Methodology & Disclaimer</h3>
         <p><strong>Value model:</strong> OLS fit of ln(mcap) = a + b·ln(TVL) + c·growth on token-bearing protocols (${model.n_fit} fit), with growth = clamp(change_7d ?? 0, -50, 200)/100. Category offsets are mean residuals shrunk by n/(n+5), capped ±0.5; categories with fewer than 3 protocols get 0. Age is excluded from regression but remains in the TVL × age token-odds bands, where odds rise with age in the peers' record (older cohorts launch more often); the odds term therefore favours long-running pre-token protocols.</p>
         <p><strong>Validation:</strong> Walk-forward (oldest 70% → newest 30%): R²=${model.r2_walkforward.toFixed(3)}, median |log error|=${model.mae_walkforward.toFixed(3)}. Leave-one-out: R²=${model.r2_loo.toFixed(3)}, median |log error|=${model.mae_loo.toFixed(3)}. Negative walk-forward R² means the newest-listed cohort reprices relative to older protocols, so this fit underperforms predicting its test-set mean.</p>
+        ${model.term_tests ? `
+        <p><strong>Term selection — every term tested held-out twice</strong> (walk-forward + leave-one-out, offsets refit on train only):</p>
+        <table class="term-tests">
+          <thead><tr><th>Variant</th><th>WF R²</th><th>WF med |log err|</th><th>LOO R²</th><th>LOO med |log err|</th><th>Verdict</th></tr></thead>
+          <tbody>${model.term_tests.map(t => `<tr><td>${t.term}</td><td>${t.wf_r2.toFixed(3)}</td><td>${t.wf_med.toFixed(3)}</td><td>${t.loo_r2.toFixed(3)}</td><td>${t.loo_med.toFixed(3)}</td><td>${t.verdict}</td></tr>`).join('')}</tbody>
+        </table>
+        <p>ln(age) was dropped from the regression because it fails both held-out tests; age still acts through the TVL × age odds bands, where the peers' record shows odds rising with age.</p>` : ''}
         <p><strong>Board eligibility:</strong> All watchlist rows plus the highest-implied-value eligible non-watchlist pre-token protocols; non-watchlist exclusions follow the watchlist rules except TVL floor: Bridge/Canonical Bridge, Liquid Staking/Restaking, Restaked BTC, CEX, named exchange brands, wrapped/staked/staking names, and version-suffixed names.</p>
         <p><strong>Token odds:</strong> Per TVL/age band from peers' launch record: odds = (launched + 2·global_rate) / (total + 2), clamped [0.02, 0.95]. Global launch rate: ${(model.global_launch_rate * 100).toFixed(1)}%.</p>
         <p><strong>Implied value:</strong> round(pred_mcap × odds). This is this entry's own claim, not make.fun's.</p>

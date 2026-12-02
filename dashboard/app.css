@@ -61,6 +61,13 @@ td .chains { font-size: 11px; color: var(--text-dim); }
 .farm-steps li { padding: 8px 12px; margin: 6px 0; background: var(--bg); border: 1px solid var(--border); border-radius: 4px; font-size: 12px; line-height: 1.5; }
 .methodology { font-size: 12px; color: var(--text-dim); line-height: 1.6; }
 .methodology p { margin: 8px 0; }
+.term-tests { font-size: 11px; margin: 8px 0; }
+.term-tests th { cursor: default; white-space: normal; }
+.term-tests th, .term-tests td { padding: 6px 8px; }
+@media (max-width: 900px) {
+  .term-tests th:nth-child(4), .term-tests td:nth-child(4),
+  .term-tests th:nth-child(6), .term-tests td:nth-child(6) { display: table-cell; }
+}
 .footer { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--border); font-size: 11px; color: var(--text-dim); text-align: center; }
 .footer a { color: var(--accent); }
 @media (max-width: 900px) {

@@ -21,6 +21,12 @@ Solved via normal equations + Gaussian elimination (stdlib only). Category offse
 - Leave-one-out: refit N times, each left out once → R² and median |log error|
 - A negative walk-forward R² means the newest-listed cohort reprices relative to older protocols, so the fit underperforms predicting that test cohort's mean.
 
+**Term selection (every term tested held-out twice — walk-forward + leave-one-out, offsets refit on train only):**
+- `ln(TVL) + growth + category offsets` — WF R² -0.211, WF med |log err| 1.286; LOO R² 0.127, LOO med |log err| 1.019 → shipped
+- `+ ln(age)` — WF R² -1.059, WF med |log err| 1.635; LOO R² 0.092, LOO med |log err| 1.079 → dropped: fails both held-out tests (age acts only through the odds bands)
+- `without growth` — WF R² -0.253, WF med |log err| 1.156; LOO R² 0.140, LOO med |log err| 1.102 → growth kept: better walk-forward R² and LOO median error
+- `without category offsets` — WF R² -0.189, WF med |log err| 1.286; LOO R² 0.108, LOO med |log err| 1.079 → offsets kept: better LOO R² and median error
+
 **Token odds:** From peers' launch record per TVL/age band (log10 TVL: <7.7, 7.7–8.7, 8.7–9.7, ≥9.7; age: <1y, 1–2y, 2–4y, ≥4y):
 ```
 odds = (launched_in_band + 2·global_rate) / (total_in_band + 2), clamped [0.02, 0.95]

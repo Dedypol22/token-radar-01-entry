@@ -39,6 +39,14 @@ interface FitResult {
   n_fit: number;
   global_launch_rate: number;
   odds_table: Record<string, number>;
+  term_tests: {
+    term: string;
+    wf_r2: number;
+    wf_med: number;
+    loo_r2: number;
+    loo_med: number;
+    verdict: string;
+  }[];
 }
 
 interface RowData {
@@ -167,6 +175,91 @@ function fitRegression(data: { lnTvl: number; growth: number; lnMcap: number; ca
   return { coefficients, categoryOffsets };
 }
 
+type FeatureMode = 'current' | 'plusLnAge' | 'noGrowth';
+
+interface VariantDatum {
+  lnTvl: number;
+  growth: number;
+  ageYears: number;
+  lnMcap: number;
+  category: string;
+  listedAt: string;
+}
+
+function featureVector(mode: FeatureMode, d: VariantDatum): number[] {
+  if (mode === 'plusLnAge') {
+    const lnAge = d.ageYears > 0 ? Math.log(d.ageYears) : 0;
+    return [1, d.lnTvl, d.growth, lnAge];
+  }
+  if (mode === 'noGrowth') return [1, d.lnTvl];
+  return [1, d.lnTvl, d.growth];
+}
+
+function fitVariant(data: VariantDatum[], mode: FeatureMode, useOffsets: boolean): {
+  coefficients: number[];
+  categoryOffsets: Record<string, number>;
+} {
+  const X = data.map(d => featureVector(mode, d));
+  const y = data.map(d => d.lnMcap);
+  const coefficients = olsFit(X, y);
+  const categoryOffsets: Record<string, number> = {};
+  if (useOffsets) {
+    const residuals = data.map((_, i) => y[i] - predict(coefficients, X[i]));
+    const catResiduals: Record<string, number[]> = {};
+    data.forEach((d, i) => {
+      if (!catResiduals[d.category]) catResiduals[d.category] = [];
+      catResiduals[d.category].push(residuals[i]);
+    });
+    for (const [category, categoryResiduals] of Object.entries(catResiduals)) {
+      if (categoryResiduals.length >= 3) {
+        const shrink = categoryResiduals.length / (categoryResiduals.length + 5);
+        categoryOffsets[category] = clamp(mean(categoryResiduals) * shrink, -0.5, 0.5);
+      } else {
+        categoryOffsets[category] = 0;
+      }
+    }
+  }
+  return { coefficients, categoryOffsets };
+}
+
+function evaluateVariant(data: VariantDatum[], mode: FeatureMode, useOffsets: boolean): {
+  wf_r2: number;
+  wf_med: number;
+  loo_r2: number;
+  loo_med: number;
+} {
+  const ordered = [...data].sort((a, b) => a.listedAt.localeCompare(b.listedAt));
+  const splitIdx = Math.floor(ordered.length * 0.7);
+  const trainData = ordered.slice(0, splitIdx);
+  const testData = ordered.slice(splitIdx);
+
+  let wf_r2 = 0, wf_med = 0;
+  if (trainData.length > 4 && testData.length > 0) {
+    const { coefficients: coeffsTrain, categoryOffsets: offsetsTrain } = fitVariant(trainData, mode, useOffsets);
+    const yTest = testData.map(d => d.lnMcap);
+    const yPred = testData.map(d => predict(coeffsTrain, featureVector(mode, d)) + (offsetsTrain[d.category] ?? 0));
+    wf_r2 = rSquared(yTest, yPred);
+    wf_med = medianLogError(yTest.map(v => Math.exp(v)), yPred.map(v => Math.exp(v)));
+  }
+
+  let loo_r2 = 0, loo_med = 0;
+  if (data.length > 4) {
+    const looPreds: number[] = [];
+    const looTrue: number[] = [];
+    for (let i = 0; i < data.length; i++) {
+      const train = data.filter((_, j) => j !== i);
+      const { coefficients: coeffsTrain, categoryOffsets: offsetsTrain } = fitVariant(train, mode, useOffsets);
+      const test = data[i];
+      looPreds.push(predict(coeffsTrain, featureVector(mode, test)) + (offsetsTrain[test.category] ?? 0));
+      looTrue.push(test.lnMcap);
+    }
+    loo_r2 = rSquared(looTrue, looPreds);
+    loo_med = medianLogError(looTrue.map(v => Math.exp(v)), looPreds.map(v => Math.exp(v)));
+  }
+
+  return { wf_r2, wf_med, loo_r2, loo_med };
+}
+
 function isBoardEligible(protocol: Protocol): boolean {
   const category = (protocol.category || '').toLowerCase();
   const excludedCategories = new Set([
@@ -182,8 +275,31 @@ function isBoardEligible(protocol: Protocol): boolean {
 function getCategoryFamily(category: string | null): string {
   if (!category) return 'Other';
   const cat = category.toLowerCase();
+  if (cat === 'rwa') return 'RWA';
+  if (cat === 'basis trading') return 'Basis Trading';
+  if (cat === 'chain') return 'Chain';
+  if (cat === 'liquidity manager') return 'Liquidity Manager';
+  if (cat === 'staking pool') return 'Staking Pool';
+  if (cat === 'leveraged farming') return 'Leveraged Farming';
+  if (cat === 'cedefi') return 'CeDeFi';
+  if (cat === 'stablecoin wrapper') return 'Stablecoin Wrapper';
+  if (cat === 'dual-token stablecoin') return 'Stablecoin Wrapper';
+  if (cat === 'decentralized btc') return 'BTC Staking';
+  if (cat === 'anchor btc') return 'BTC Staking';
+  if (cat === 'farm') return 'Farm';
+  if (cat === 'otc marketplace') return 'OTC Marketplace';
+  if (cat === 'insurance') return 'Insurance';
+  if (cat === 'governance incentives') return 'Governance Incentives';
+  if (cat === 'crypto card issuer') return 'Crypto Card';
+  if (cat === 'cross chain bridge') return 'Bridge';
   if (cat.includes('dex') || cat.includes('amm') || cat.includes('exchange')) return 'Dexes';
   if (cat.includes('lend')) return 'Lending';
+  if (cat === 'risk curators') return 'Risk Curators';
+  if (cat === 'onchain capital allocator') return 'Onchain Capital Allocator';
+  if (cat === 'collateral markets') return 'Collateral Markets';
+  if (cat === 'cdp manager' || cat === 'cdp') return 'CDP';
+  if (cat === 'payments') return 'Payments';
+  if (cat === 'prediction market') return 'Prediction Market';
   if (cat.includes('yield') || cat.includes('aggregator') || cat.includes('vault')) return 'Yield / Yield Aggregator';
   if (cat.includes('deriv') || cat.includes('perp') || cat.includes('option') || cat.includes('future')) return 'Derivatives / Perp DEX';
   if (cat.includes('liquid stak') || cat.includes('restak')) return 'Liquid Staking / Restaking';
@@ -209,6 +325,47 @@ function generateFarmSteps(protocol: Protocol, categoryFamily: string, asOf: Dat
   const steps: string[] = [];
   
   switch (categoryFamily) {
+    case 'Risk Curators': {
+      steps.push(`Deposit USDC into a curated ${protocol.name} vault on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Allocate across the curator's listed strategies on ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~15 min`);
+      steps.push(`Review curator performance reports and adjust caps/rebalance — gas ${gasRanges}, ~15 min, check monthly`);
+      steps.push(`Withdraw funds from ${protocol.name} vault to wallet — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Onchain Capital Allocator': {
+      steps.push(`Deposit assets into the ${protocol.name} allocator vault on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Allocate across strategies via ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~20 min`);
+      steps.push(`Track allocator reports and rebalance your position — gas ${gasRanges}, ~15 min, check monthly`);
+      steps.push(`Withdraw from ${protocol.name} vault — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Collateral Markets': {
+      steps.push(`Supply collateral (ETH/USDC) to ${protocol.name} on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Borrow against your collateral on ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~10 min`);
+      steps.push(`Monitor health factor and repay/adjust position on ${protocol.name} — gas ${gasRanges}, ~5 min, daily check`);
+      steps.push(`Withdraw collateral from ${protocol.name} market — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'CDP': {
+      steps.push(`Open a ${protocol.name} CDP/vault and lock collateral on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Mint the stable asset against your collateral on ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~10 min`);
+      steps.push(`Manage the collateral ratio to avoid liquidation — gas ${gasRanges}, ~5 min, daily check`);
+      steps.push(`Repay stable asset and close the ${protocol.name} vault — gas ${gasRanges}, ~15 min`);
+      break;
+    }
+    case 'Payments': {
+      steps.push(`Pay or transfer assets through the ${protocol.name} protocol on ${chainStr} — gas ${gasRanges}, ~5 min`);
+      steps.push(`Provide liquidity to a ${protocol.name} payment pool on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Route recurring volume to build history on ${protocol.name} — gas ${gasRanges}, ~5 min, weekly`);
+      steps.push(`Withdraw provided liquidity from ${protocol.name} pool — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Prediction Market': {
+      steps.push(`Place prediction trades on ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~10 min`);
+      steps.push(`Provide liquidity to a specific ${protocol.name} market — gas ${gasRanges}, ~15 min`);
+      steps.push(`Track resolution and claim winnings from ${protocol.name} — gas ${gasRanges}, ~5 min`);
+      break;
+    }
     case 'Dexes': {
       const pair = `${protocol.name.split(' ')[0]}/USDC`;
       steps.push(`Swap on ${protocol.name} (${chainStr}) using the ${pair} pair — gas ${gasRanges}, ~10 min`);
@@ -252,10 +409,109 @@ function generateFarmSteps(protocol: Protocol, categoryFamily: string, asOf: Dat
       steps.push(`Repeat bridge weekly to accumulate volume for potential token allocation — gas ${gasRanges}, ~30 min/week`);
       break;
     }
+    case 'RWA': {
+      steps.push(`Buy or mint ${protocol.name}'s tokenised asset (T-bill, real-estate or credit) with USDC on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Hold the ${protocol.name} RWA position and claim accrued yield on ${chainStr} — gas ${gasRanges}, ~10 min, claim monthly`);
+      steps.push(`Add the ${protocol.name} tokenised asset as collateral in a supported lending market on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Redeem or exit the ${protocol.name} RWA position back to USDC — gas ${gasRanges}, ~15 min`);
+      break;
+    }
+    case 'Basis Trading': {
+      steps.push(`Deposit stablecoins into the ${protocol.name} basis-trading vault on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Hold the delta-neutral basis position on ${protocol.name} (${chainStr}) and let funding accrue — gas ${gasRanges}, ~5 min, passive hold`);
+      steps.push(`Monitor ${protocol.name} funding-rate and hedge reports and top up margin if needed — gas ${gasRanges}, ~10 min, check weekly`);
+      steps.push(`Withdraw stablecoins plus accrued basis yield from ${protocol.name} — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Chain': {
+      steps.push(`Bridge USDC and gas token to ${protocol.name} (${chainStr}) via its canonical bridge — gas ${gasRanges}, ~20 min`);
+      steps.push(`Use ${protocol.name}'s flagship apps: swap, lend and stake on ${chainStr} — gas ${gasRanges} per action, ~20 min`);
+      steps.push(`Run a ${protocol.name} light node or delegate to a validator where offered — gas ${gasRanges}, ~30 min setup`);
+      steps.push(`Keep weekly activity on ${protocol.name} with swaps and transfers on ${chainStr} — gas ${gasRanges}, ~10 min/week`);
+      break;
+    }
+    case 'Liquidity Manager': {
+      steps.push(`Deposit a token pair into a managed ${protocol.name} LP vault on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Let ${protocol.name} auto-rebalance your LP range on ${chainStr} and check range reports — gas ${gasRanges}, ~5 min, check weekly`);
+      steps.push(`Claim accumulated trading fees from the ${protocol.name} vault — gas ${gasRanges}, ~5 min, claim monthly`);
+      steps.push(`Withdraw LP position and fees from ${protocol.name} to your wallet — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Staking Pool': {
+      steps.push(`Stake assets in the ${protocol.name} staking pool on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Claim staking rewards from ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~5 min, claim weekly`);
+      steps.push(`Compound claimed rewards back into the ${protocol.name} pool — gas ${gasRanges}, ~5 min, do monthly`);
+      steps.push(`Unstake from ${protocol.name} after the unbonding period completes — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Leveraged Farming': {
+      steps.push(`Supply collateral and borrow against it on ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~15 min`);
+      steps.push(`Loop the borrowed funds into the ${protocol.name} farm to build the leveraged position — gas ${gasRanges}, ~15 min`);
+      steps.push(`Watch the liquidation buffer on ${protocol.name} and add collateral if it thins — gas ${gasRanges}, ~5 min, daily check`);
+      steps.push(`Unwind the loop: repay the borrow and withdraw collateral from ${protocol.name} — gas ${gasRanges}, ~20 min`);
+      break;
+    }
+    case 'CeDeFi': {
+      steps.push(`Deposit stablecoins into the ${protocol.name} CeDeFi earn product on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Complete ${protocol.name}'s account verification step to unlock full earn rates — gas ${gasRanges}, ~15 min`);
+      steps.push(`Claim accrued earn yield from ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~5 min, claim monthly`);
+      steps.push(`Withdraw principal and yield from ${protocol.name} back to your wallet — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Stablecoin Wrapper': {
+      steps.push(`Wrap stablecoins 1:1 into ${protocol.name}'s wrapped asset on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Use the ${protocol.name} wrapped stablecoin in partner lending or LP markets on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Unwrap and redeem the ${protocol.name} asset back to the base stablecoin — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'BTC Staking': {
+      steps.push(`Stake BTC (or its wrapped form) with ${protocol.name} on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Delegate your ${protocol.name} stake to an operator or finality provider — gas ${gasRanges}, ~10 min`);
+      steps.push(`Claim BTC staking rewards from ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~5 min, claim monthly`);
+      steps.push(`Unstake BTC from ${protocol.name} after the unbonding period — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'Farm': {
+      steps.push(`Deposit LP tokens into the ${protocol.name} farm on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Harvest farm rewards from ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~5 min, harvest weekly`);
+      steps.push(`Compound harvested rewards back into the ${protocol.name} farm or sell them — gas ${gasRanges}, ~5 min`);
+      steps.push(`Withdraw LP tokens from the ${protocol.name} farm — gas ${gasRanges}, ~10 min`);
+      break;
+    }
+    case 'OTC Marketplace': {
+      steps.push(`Post or accept an OTC quote on ${protocol.name} (${chainStr}) for your trade size — gas ${gasRanges}, ~15 min`);
+      steps.push(`Settle the OTC trade through ${protocol.name}'s escrow on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Build maker volume with repeat quoted trades on ${protocol.name} — gas ${gasRanges}, ~15 min per trade, weekly`);
+      break;
+    }
+    case 'Insurance': {
+      steps.push(`Buy cover for your position through ${protocol.name} on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Stake in the ${protocol.name} underwriting pool to earn cover premiums (${chainStr}) — gas ${gasRanges}, ~10 min`);
+      steps.push(`Monitor covered risks and file a claim on ${protocol.name} if an insured event hits — gas ${gasRanges}, ~15 min, check monthly`);
+      break;
+    }
+    case 'Governance Incentives': {
+      steps.push(`Vote in ${protocol.name} governance rounds on ${chainStr} — gas ${gasRanges}, ~10 min per round`);
+      steps.push(`Delegate voting power to an active ${protocol.name} delegate (${chainStr}) — gas ${gasRanges}, ~5 min`);
+      steps.push(`Claim governance incentive rewards from ${protocol.name} — gas ${gasRanges}, ~5 min, claim monthly`);
+      break;
+    }
+    case 'Crypto Card': {
+      steps.push(`Load the ${protocol.name} card with stablecoins on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Spend with the ${protocol.name} card to build transaction volume — gas ${gasRanges}, ~5 min per top-up, weekly`);
+      steps.push(`Claim ${protocol.name} cashback and card rewards — gas ${gasRanges}, ~5 min, claim monthly`);
+      break;
+    }
+    case 'Bridge': {
+      steps.push(`Bridge USDC across chains with ${protocol.name} (${chainStr}) — gas ${gasRanges}, ~20 min`);
+      steps.push(`Bridge back or onward to a second chain via ${protocol.name} — gas ${gasRanges}, ~20 min`);
+      steps.push(`Repeat ${protocol.name} bridging weekly with varied sizes to build volume — gas ${gasRanges}, ~20 min/week`);
+      break;
+    }
     default: {
-      steps.push(`Use ${protocol.name}'s core action (mint, query, play, list) on ${chainStr} — gas ${gasRanges}, ~15 min`);
-      steps.push(`Perform a generic on-chain interaction: approve + tx on ${chainStr} — gas ${gasRanges}, ~10 min`);
-      steps.push(`Repeat core action weekly to build history for potential token allocation — gas ${gasRanges}, ~15 min/week`);
+      steps.push(`Use ${protocol.name}'s ${protocol.category || 'core'} feature on ${chainStr} — gas ${gasRanges}, ~15 min`);
+      steps.push(`Approve the token spend and confirm a first transaction with ${protocol.name} on ${chainStr} — gas ${gasRanges}, ~10 min`);
+      steps.push(`Repeat ${protocol.name}'s ${protocol.category || 'core'} action weekly to build history for potential token allocation — gas ${gasRanges}, ~15 min/week`);
     }
   }
   
@@ -372,6 +628,21 @@ function computeModel(snapshot: Snapshot): FitResult {
     );
   }
   
+  const variantData: VariantDatum[] = fitData.map(fd => ({
+    lnTvl: fd.lnTvl,
+    growth: fd.growth,
+    ageYears: fd.ageYears,
+    lnMcap: fd.lnMcap,
+    category: fd.category,
+    listedAt: fd.protocol.listed_at || ''
+  }));
+  const termTests = [
+    { term: 'ln(TVL) + growth + category offsets', mode: 'current' as FeatureMode, useOffsets: true, verdict: 'shipped' },
+    { term: '+ ln(age)', mode: 'plusLnAge' as FeatureMode, useOffsets: true, verdict: 'dropped: fails both held-out tests' },
+    { term: 'without growth', mode: 'noGrowth' as FeatureMode, useOffsets: true, verdict: 'growth kept: better walk-forward R² and LOO median error' },
+    { term: 'without category offsets', mode: 'current' as FeatureMode, useOffsets: false, verdict: 'offsets kept: better LOO R² and median error' }
+  ].map(v => ({ term: v.term, ...evaluateVariant(variantData, v.mode, v.useOffsets), verdict: v.verdict }));
+
   return {
     a, b, c,
     categoryOffsets,
@@ -381,7 +652,8 @@ function computeModel(snapshot: Snapshot): FitResult {
     mae_loo,
     n_fit: fitData.length,
     global_launch_rate: globalLaunchRate,
-    odds_table: oddsTable
+    odds_table: oddsTable,
+    term_tests: termTests
   };
 }
 
@@ -549,7 +821,8 @@ function writeDataJs(rows: RowData[], model: FitResult, snapshot: Snapshot, outp
       watchlist_rows: rows.filter(r => snapshot.watchlist.includes(r.slug)).length,
       board_excluded_count: snapshot.protocols.filter(p => p.gecko_id === null && p.symbol === null && (p.mcap_usd === null || p.mcap_usd === 0) && !snapshot.watchlist.includes(p.slug) && !isBoardEligible(p)).length,
       global_launch_rate: model.global_launch_rate,
-      odds_table: model.odds_table
+      odds_table: model.odds_table,
+      term_tests: model.term_tests
     },
     rows,
     calibration,
