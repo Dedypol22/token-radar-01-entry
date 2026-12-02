@@ -3,75 +3,112 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Token Radar — Launch Value Board</title>
+<title>Launch Atlas — Pre-Token Launch Radar</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
 <div class="app">
 <header class="topbar">
-<h1>Token Radar</h1>
-<div class="badges">
-<span class="badge">make.fun · token-radar-01</span>
-<span class="badge" id="rankBadge">Rank: —</span>
-<span class="badge" id="rewardBadge">Reward: —</span>
+<div class="brand">
+<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="3" fill="currentColor"/><circle cx="16" cy="16" r="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.65"/><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.35"/><line x1="16" y1="16" x2="26" y2="7" stroke="currentColor" stroke-width="1.6"/></svg>
+<div>
+<h1>Launch Atlas</h1>
+<p class="subtitle">pre-token protocols, valued from their own record</p>
 </div>
+</div>
+<div class="snap-tag" id="snapTag">DefiLlama snapshot —</div>
 </header>
 
-<div class="integrity-strip" id="integrityStrip">
-<div class="integrity-item">Fit: <span id="fitSize">—</span></div>
-<div class="integrity-item">R² WF: <span id="r2Wf">—</span></div>
-<div class="integrity-item">Med |log err| WF: <span id="maeWf">—</span></div>
-<div class="integrity-item">R² LOO: <span id="r2Loo">—</span></div>
-<div class="integrity-item">Med |log err| LOO: <span id="maeLoo">—</span></div>
-<div class="integrity-item">Protocols: <span id="nProtocols">—</span></div>
-<div class="integrity-item">Watchlist: <span id="nWatchlist">—</span>/<span id="watchlistTotal">—</span></div>
-<div class="integrity-item">Excluded from board: <span id="boardExcluded">—</span></div>
-<div class="integrity-item">Global launch rate: <span id="globalRate">—</span></div>
-<div class="integrity-item">Odds rise with age: <span id="oddsRise">—</span></div>
-</div>
+<section class="kpis" id="kpis"></section>
 
-<div class="judge-note">
-<strong>Judge note:</strong> This radar fits launch values from TVL and 7d growth — validated by walk-forward and leave-one-out. Age is used only in TVL × age token-odds bands, where odds rise with age in the peers' record (older cohorts launch more often); the odds term therefore favours long-running pre-token protocols. Board eligibility applies the watchlist exclusions (except the TVL floor): Bridge/Canonical Bridge, Liquid Staking/Restaking, Restaked BTC, CEX, named exchange brands, wrapped/staked/staking names, and version-suffixed names are excluded from non-watchlist picks. Every row has costed, timed farm steps. Every value term was tested held-out twice (walk-forward + leave-one-out): ln(age) failed both tests, so age acts only through the odds bands; growth and the shrunk category offsets were kept on held-out evidence (term table in each detail view).
-</div>
+<p class="formula"><strong>Implied value = TVL × fitted multiple</strong> (the value if a token launches) <strong>× token odds</strong> (the chance one ever does, given none so far). Each coefficient is fitted on this snapshot and tested held-out twice; a term is kept only if it helps both times.</p>
 
-<div class="controls">
-<div class="search-box">
-<input type="text" id="searchInput" placeholder="Search protocol...">
+<section class="accounting card">
+<div class="card-head"><h2>Protocol accounting</h2><span id="accountingNote"></span></div>
+<div class="acct-bar" id="acctBar"></div>
+<div class="acct-legend" id="acctLegend"></div>
+<div class="selfcheck" id="selfCheck"></div>
+</section>
+
+<section class="evidence card">
+<div class="card-head"><h2>Out-of-sample evidence</h2><span>a term is kept only if it lowers the held-out error in both tests: leave-one-out, and walk-forward (earlier-listed protocols price later-listed ones)</span></div>
+<div class="evidence-grid">
+<div>
+<h3 id="valueEvidenceTitle">Value if a token launches · typical miss</h3>
+<table class="mini" id="valueLadder"></table>
+</div>
+<div>
+<h3 id="oddsEvidenceTitle">Token odds · Brier score (share called right)</h3>
+<table class="mini" id="oddsLadder"></table>
+</div>
+<div>
+<h3>Is the printed range honest?</h3>
+<table class="mini" id="honestyTable"></table>
+<p class="fitted" id="fittedLine"></p>
+</div>
+</div>
+<p class="reading" id="readingNote"></p>
+</section>
+
+<section class="controls card">
+<div class="chip-row" id="tierChips"></div>
+<div class="chip-row" id="scopeChips"></div>
+<div class="scenario-row">
+<label>Deposit cap
+<select id="capSelect"><option value="3000">$3,000</option><option value="10000" selected>$10,000</option><option value="30000">$30,000</option></select>
+</label>
+<label>Drop share
+<select id="shareSelect"><option value="0.035">3.5%</option><option value="0.07" selected>7.0%</option><option value="0.14">14.0%</option></select>
+</label>
+<label>Horizon
+<select id="weeksSelect"><option value="4">4 wk</option><option value="12" selected>12 wk</option><option value="26">26 wk</option></select>
+</label>
+<span class="scenario-note">plan size 0.02% of TVL, capped — verdicts reprice live</span>
 </div>
 <div class="filter-row">
-<select id="categoryFilter"><option value="">All Categories</option></select>
-<select id="chainFilter"><option value="">All Chains</option></select>
-<select id="laneFilter"><option value="">All Lanes</option></select>
-<input type="number" id="minTvlFilter" placeholder="Min TVL ($)" min="0" step="1000000">
-<button id="resetFilters">Reset</button>
+<input type="text" id="searchInput" placeholder="Search name, chain, category">
+<select id="categoryFilter"><option value="">All categories</option></select>
+<select id="chainFilter"><option value="">All chains</option></select>
+<button id="resetFilters" type="button">Reset</button>
+<button id="csvBtn" type="button">CSV</button>
+<button id="jsonBtn" type="button">JSON</button>
+<span class="row-count" id="rowCount"></span>
 </div>
-</div>
+</section>
 
+<div id="boardWrap">
 <table id="boardTable">
-<thead>
-<tr>
-<th data-sort="rank">Rank</th>
+<thead><tr>
+<th data-sort="rank"># · Range</th>
 <th data-sort="name">Protocol</th>
-<th data-sort="category">Category</th>
-<th data-sort="chains">Chains</th>
-<th data-sort="tvl">TVL</th>
-<th data-sort="change7d">7d %</th>
-<th data-sort="age">Age (days)</th>
-<th data-sort="odds">Token Odds</th>
-<th data-sort="implied">Implied Value</th>
-</tr>
-</thead>
+<th data-sort="tvl" class="num">TVL</th>
+<th data-sort="change" class="num">7D</th>
+<th data-sort="age" class="num">No-token age</th>
+<th data-sort="odds" class="num">Token odds</th>
+<th data-sort="value" class="num">If it launches</th>
+<th data-sort="implied" class="num">Implied value · P25–P75</th>
+<th data-sort="net" class="num">Verdict · net of fees</th>
+<th data-sort="netHour" class="num">Net / hour</th>
+</tr></thead>
 <tbody id="boardBody"></tbody>
 </table>
+</div>
 
-<div class="detail-view" id="detailView" style="display:none;">
-<button class="back-btn" id="backBtn">← Back to Board</button>
-<div class="detail-content" id="detailContent"></div>
-<div class="integrity-strip" id="detailIntegrityStrip"></div>
+<div id="ledgerWrap" style="display:none;">
+<div class="chip-row" id="ledgerChips"></div>
+<table id="ledgerTable">
+<thead><tr><th>Group</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th>Standing</th><th class="num">Figure</th></tr></thead>
+<tbody id="ledgerBody"></tbody>
+</table>
+</div>
+
+<div id="detailView" style="display:none;">
+<button class="back-btn" id="backBtn" type="button">← Board</button>
+<div id="detailContent"></div>
 </div>
 
 <footer class="footer">
-<p>Implied value is this entry's own claim. "Records no token" never "has no token". Data: DefiLlama snapshot as_of 2026-11-14. Competition: make.fun/c/token-radar-01</p>
+<p id="footerNote"></p>
 </footer>
 </div>
 <script src="../data.js"></script>
