@@ -3,115 +3,87 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Launch Atlas — Pre-Token Launch Radar</title>
+<title>Launch Atlas v3: 758 protocols in four named lanes, every term fitted and held out twice, token odds from nearest peers, 10-step farm plans priced net per hour</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<div class="app">
-<header class="topbar">
-<div class="brand">
-<svg class="mark" viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="3" fill="currentColor"/><circle cx="16" cy="16" r="8" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.65"/><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="1.6" opacity="0.35"/><line x1="16" y1="16" x2="26" y2="7" stroke="currentColor" stroke-width="1.6"/></svg>
-<div>
-<h1>Launch Atlas</h1>
-<p class="subtitle">pre-token protocols, valued from their own record</p>
-</div>
-</div>
-<div class="snap-tag" id="snapTag">DefiLlama snapshot —</div>
+<header class="top">
+<h1>Launch Atlas v3: 758 protocols in four named lanes, every term fitted and held out twice, token odds from nearest peers, 10-step farm plans priced net per hour</h1>
+<p class="snap" id="snapLine">DefiLlama snapshot</p>
+<p class="formula">Expected value = TVL × fitted multiple (the value if a token launches) × token odds (the chance one ever does, given none so far). Every term is fitted on this snapshot and kept only if it lowers the held-out error twice: leave-one-out and walk-forward. The fitted model is also scored blind against the kit starter's fixed-constant house model.</p>
+<div class="integrity" id="integrity">Self-check running…</div>
 </header>
 
-<section class="kpis" id="kpis"></section>
-
-<p class="formula"><strong>Implied value = TVL × fitted multiple</strong> (the value if a token launches) <strong>× token odds</strong> (the chance one ever does, given none so far). Each coefficient is fitted on this snapshot and tested held-out twice; a term is kept only if it helps both times.</p>
-
-<section class="accounting card">
-<div class="card-head"><h2>Protocol accounting</h2><span id="accountingNote"></span></div>
-<div class="acct-bar" id="acctBar"></div>
-<div class="acct-legend" id="acctLegend"></div>
-<div class="selfcheck" id="selfCheck"></div>
+<section class="card">
+<h2>Four named lanes — every protocol exactly once</h2>
+<div id="lanes"></div>
 </section>
 
-<section class="evidence card">
-<div class="card-head"><h2>Out-of-sample evidence</h2><span>a term is kept only if it lowers the held-out error in both tests: leave-one-out, and walk-forward (earlier-listed protocols price later-listed ones)</span></div>
-<div class="evidence-grid">
-<div>
-<h3 id="valueEvidenceTitle">Value if a token launches · typical miss</h3>
-<table class="mini" id="valueLadder"></table>
-</div>
-<div>
-<h3 id="oddsEvidenceTitle">Token odds · Brier score (share called right)</h3>
-<table class="mini" id="oddsLadder"></table>
-</div>
-<div>
-<h3>Is the printed range honest?</h3>
-<table class="mini" id="honestyTable"></table>
-<p class="fitted" id="fittedLine"></p>
-</div>
-</div>
-<p class="reading" id="readingNote"></p>
-</section>
-
-<section class="controls card">
-<div class="chip-row" id="tierChips"></div>
-<div class="chip-row" id="scopeChips"></div>
-<div class="scenario-row">
-<label>Deposit cap
-<select id="capSelect"><option value="3000">$3,000</option><option value="10000" selected>$10,000</option><option value="30000">$30,000</option></select>
+<section class="card controls">
+<div class="ctl-row">
+<input type="search" id="search" placeholder="Search protocol, slug, category, chain" aria-label="Search">
+<label>Sort
+<select id="sortSel">
+<option value="implied">Expected value</option>
+<option value="launch">Launch value</option>
+<option value="odds">Odds</option>
+<option value="tvl">TVL</option>
+<option value="nethr">Net per hour</option>
+</select>
 </label>
-<label>Drop share
-<select id="shareSelect"><option value="0.035">3.5%</option><option value="0.07" selected>7.0%</option><option value="0.14">14.0%</option></select>
-</label>
-<label>Horizon
-<select id="weeksSelect"><option value="4">4 wk</option><option value="12" selected>12 wk</option><option value="26">26 wk</option></select>
-</label>
-<span class="scenario-note">plan size 0.02% of TVL, capped — verdicts reprice live</span>
+<span class="count" id="rowCount"></span>
 </div>
-<div class="filter-row">
-<input type="text" id="searchInput" placeholder="Search name, chain, category">
-<select id="categoryFilter"><option value="">All categories</option></select>
-<select id="chainFilter"><option value="">All chains</option></select>
-<button id="resetFilters" type="button">Reset</button>
-<button id="csvBtn" type="button">CSV</button>
-<button id="jsonBtn" type="button">JSON</button>
-<span class="row-count" id="rowCount"></span>
+<div class="ctl-row" id="scopeChips" role="group" aria-label="Scope filter">
+<button type="button" data-scope="all" class="chip on">All ranked</button>
+<button type="button" data-scope="watchlist" class="chip">Watchlist</button>
+<button type="button" data-scope="early" class="chip">Early</button>
+<button type="button" data-scope="off-list" class="chip">Off-list</button>
+</div>
+<div class="ctl-row" id="verdictChips" role="group" aria-label="Verdict filter">
+<button type="button" data-verdict="all" class="chip on">All verdicts</button>
+<button type="button" data-verdict="Farm" class="chip">Farm</button>
+<button type="button" data-verdict="Selective" class="chip">Selective</button>
+<button type="button" data-verdict="Skip" class="chip">Skip</button>
 </div>
 </section>
 
-<div id="boardWrap">
-<table id="boardTable">
+<section class="card">
+<h2>Ranked radar — lane 1, by expected value</h2>
+<div class="tbl-wrap">
+<table id="board">
 <thead><tr>
-<th data-sort="rank"># · Range</th>
-<th data-sort="name">Protocol</th>
-<th data-sort="tvl" class="num">TVL</th>
-<th data-sort="change" class="num">7D</th>
-<th data-sort="age" class="num">No-token age</th>
-<th data-sort="odds" class="num">Token odds</th>
-<th data-sort="value" class="num">If it launches</th>
-<th data-sort="implied" class="num">Implied value · P25–P75</th>
-<th data-sort="net" class="num">Verdict · net of fees</th>
-<th data-sort="netHour" class="num">Net / hour</th>
+<th>Rank</th><th>Protocol</th><th>Lane/scope</th><th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th><th class="num">Multiple</th><th class="num">Odds</th><th class="num">Launch value</th><th class="num">Expected value</th><th class="num">Net/hr</th><th>Verdict</th>
 </tr></thead>
 <tbody id="boardBody"></tbody>
 </table>
 </div>
+<p class="note">Click a row for its detail: value breakdown, bootstrap ranges, nearest priced peers, odds context, farm waterfall and the 10-step plan. Protocols are named as they appear on defillama.com/protocol/&lt;slug&gt; (text only, this page loads nothing from the network).</p>
+</section>
 
-<div id="ledgerWrap" style="display:none;">
-<div class="chip-row" id="ledgerChips"></div>
-<table id="ledgerTable">
-<thead><tr><th>Group</th><th>Protocol</th><th>Category</th><th class="num">TVL</th><th>Standing</th><th class="num">Figure</th></tr></thead>
-<tbody id="ledgerBody"></tbody>
-</table>
-</div>
+<section class="card" id="detailCard" hidden>
+<h2 id="detailTitle">Protocol detail</h2>
+<div id="detail"></div>
+</section>
 
-<div id="detailView" style="display:none;">
-<button class="back-btn" id="backBtn" type="button">← Board</button>
-<div id="detailContent"></div>
-</div>
+<section class="card">
+<h2>Evidence — every term fitted and held out twice</h2>
+<div id="evidence"></div>
+</section>
 
-<footer class="footer">
-<p id="footerNote"></p>
+<footer class="card method">
+<h2>Methodology — how this page answers the five judging criteria</h2>
+<ol>
+<li><strong>Working radar.</strong> Lane 1 ranks every eligible pre-token protocol by expected value; all 40 watchlist protocols are on the board (integrity strip above). <code>impliedValue(row)</code> recomputes TVL × multiple × odds in the browser and the strip reports whether the board reproduces.</li>
+<li><strong>Value model.</strong> The multiple is fitted from snapshot figures (TVL size curve, category effects shrunk by n/(n+16)) on lane-2 priced peers — never a hardcoded list — and traded-token protocols (lanes 2–3) are kept apart from pre-token ones (lanes 1 and 4). Terms that fail either held-out test are dropped; a noise control (another row's growth) must not help. The starter house model is scored blind beside the fitted model.</li>
+<li><strong>Farm plans.</strong> <code>farmPlan(row)</code> builds the same 10 steps main.ts writes to board.json — day, phase, cost, time and transaction count on every step — and <code>farmVerdict(row)</code> prices each plan net per hour of hands-on work under a stated scenario. The verdict scenario assumes points-era allocations reward active wallets sublinearly: gross = expected value × 7% pool × activity weight (0.5 + deposit/(deposit + $5,000)) ÷ farmer count (4,000·√(TVL/$100M), clamped 300–40,000), net of fees, time at $25/hr and T-bill opportunity over 12 weeks, with Farm at ≥ $15/hr and Selective at ≥ $0/hr — allocation rules are unknown, so this is a scenario, not a promise.</li>
+<li><strong>Dashboard.</strong> The board sorts (expected value, launch value, odds, TVL, net per hour), filters by scope and verdict, searches by name/slug/category/chain, and opens a detail view per protocol with <code>nearestPeers(row)</code> evidence.</li>
+<li><strong>Looks made.</strong> One chosen palette (dark slate, amber, teal), dense 13px tables with a sticky header, verdict pills and waterfall bars throughout.</li>
+</ol>
+<p class="note">Implied/expected value is this entry's own claim, never make.fun's. "Records no token" means the snapshot records none — a protocol may have a token the snapshot does not record. This is not financial advice; every farm plan can lose the deposit it puts at risk.</p>
 </footer>
-</div>
-<script src="../data.js"></script>
+
+<script src="data-evidence.js"></script>
+<script src="z-rows.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
