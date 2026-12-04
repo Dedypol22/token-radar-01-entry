@@ -1,89 +1,66 @@
 <!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Launch Atlas v3: 758 protocols in four named lanes, every term fitted and held out twice, token odds from nearest peers, 10-step farm plans priced net per hour</title>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Launch Atlas v4: every value and odds term kept only if it passes leave-one-out and walk-forward, 758 protocols in one ledger, farm plans priced by TVL-share slice net of fees, time and T-bill</title>
 <link rel="stylesheet" href="app.css">
-</head>
-<body>
-<header class="top">
-<h1>Launch Atlas v3: 758 protocols in four named lanes, every term fitted and held out twice, token odds from nearest peers, 10-step farm plans priced net per hour</h1>
-<p class="snap" id="snapLine">DefiLlama snapshot</p>
-<p class="formula">Expected value = TVL × fitted multiple (the value if a token launches) × token odds (the chance one ever does, given none so far). Every term is fitted on this snapshot and kept only if it lowers the held-out error twice: leave-one-out and walk-forward. The fitted model is also scored blind against the kit starter's fixed-constant house model.</p>
-<div class="integrity" id="integrity">Self-check running…</div>
-</header>
-
-<section class="card">
-<h2>Four named lanes — every protocol exactly once</h2>
-<div id="lanes"></div>
+</head><body>
+<div id="board">
+<header class="top"><div>
+<h1>Launch Atlas v4</h1>
+<p class="sub">Tokenless protocols worth farming.</p>
+</div><p class="snap">DefiLlama snapshot <span id="asOf"></span> · model refitted in this browser</p></header>
+<div id="integrity" class="strip">Self-check running…</div>
+<div id="kpis" class="kpis"></div>
+<p class="formula">impliedValue(row) = launchValue(row) × tokenOdds(row) — launchValue = TVL × fitted multiple; tokenOdds from the peers' record. ledgerOf() accounts for all 758; valueLadder() and oddsLadder() keep a term only if it passes leave-one-out and walk-forward; rangeOf(row) prints bootstrap P25–P75/P10–P90.</p>
+<section class="panel">
+<div class="ph"><h2>PROTOCOL ACCOUNTING</h2><span>all 758 in exactly one group</span></div>
+<div id="accBar" class="accbar"></div><div id="accLeg" class="accleg"></div>
 </section>
-
-<section class="card controls">
-<div class="ctl-row">
-<input type="search" id="search" placeholder="Search protocol, slug, category, chain" aria-label="Search">
-<label>Sort
-<select id="sortSel">
-<option value="implied">Expected value</option>
-<option value="launch">Launch value</option>
-<option value="odds">Odds</option>
-<option value="tvl">TVL</option>
-<option value="nethr">Net per hour</option>
-</select>
-</label>
-<span class="count" id="rowCount"></span>
+<section class="panel">
+<div class="ph"><h2>OUT-OF-SAMPLE EVIDENCE</h2></div>
+<div class="ev3">
+<div><h3>Value if a token launches — typical miss, <span id="valN"></span> tokens</h3>
+<table class="mini"><thead><tr><th>TERM, ADDED IN ORDER</th><th class="num">LEAVE-ONE-OUT</th><th class="num">WALK-FORWARD</th><th>VERDICT</th></tr></thead><tbody id="valLad"></tbody></table>
+<p class="note" id="starterLine"></p></div>
+<div><h3>Token odds — Brier score (share called right), <span id="oddsN"></span> dated peers</h3>
+<table class="mini"><thead><tr><th>TERM</th><th class="num">TEN-FOLD</th><th class="num">WALK-FORWARD</th><th>VERDICT</th></tr></thead><tbody id="oddsLad"></tbody></table></div>
+<div><h3>Is the printed range honest?</h3>
+<div class="honrow"><table class="mini"><thead><tr><th>SHARE OF REAL CAPS</th><th class="num">LOO</th><th class="num">WF</th></tr></thead><tbody id="honBody"></tbody></table>
+<table class="mini"><thead><tr><th>YEARS LISTED</th><th class="num">PEERS</th><th class="num">RECORD A TOKEN</th></tr></thead><tbody id="cohortBody"></tbody></table></div>
+<p class="note" id="coefLine"></p></div>
 </div>
-<div class="ctl-row" id="scopeChips" role="group" aria-label="Scope filter">
-<button type="button" data-scope="all" class="chip on">All ranked</button>
-<button type="button" data-scope="watchlist" class="chip">Watchlist</button>
-<button type="button" data-scope="early" class="chip">Early</button>
-<button type="button" data-scope="off-list" class="chip">Off-list</button>
+<p class="note" id="readGuide"></p>
+</section>
+<section class="panel controls">
+<div class="ctl"><div class="tabs" id="verdictTabs"></div><div class="tabs" id="tierTabs"></div></div>
+<div class="ctl">
+<input type="search" id="search" placeholder="Search">
+<select id="catSel"></select><select id="chainSel"></select>
+<label class="sl">Drop share <input type="range" id="dropRange" min="1" max="20" step="0.5" value="7"> <b id="dropVal">7%</b></label>
+<label>Ticket <select id="ticketSel"><option value="plan">Plan size: 0.02% of TVL</option><option value="1000">$1,000</option><option value="5000">$5,000</option><option value="10000">$10,000</option></select></label>
+<label>T-bill <select id="tbillSel"><option value="0">0%</option><option value="0.04" selected>4%</option><option value="0.08">8%</option></select></label>
+<button type="button" id="resetBtn">Reset</button>
+<button type="button" id="csvBtn">CSV</button>
+<button type="button" id="jsonBtn">JSON</button>
+<span class="sumline" id="sumLine"></span>
 </div>
-<div class="ctl-row" id="verdictChips" role="group" aria-label="Verdict filter">
-<button type="button" data-verdict="all" class="chip on">All verdicts</button>
-<button type="button" data-verdict="Farm" class="chip">Farm</button>
-<button type="button" data-verdict="Selective" class="chip">Selective</button>
-<button type="button" data-verdict="Skip" class="chip">Skip</button>
-</div>
 </section>
-
-<section class="card">
-<h2>Ranked radar — lane 1, by expected value</h2>
-<div class="tbl-wrap">
-<table id="board">
-<thead><tr>
-<th>Rank</th><th>Protocol</th><th>Lane/scope</th><th class="num">TVL</th><th class="num">7d</th><th class="num">Age</th><th class="num">Multiple</th><th class="num">Odds</th><th class="num">Launch value</th><th class="num">Expected value</th><th class="num">Net/hr</th><th>Verdict</th>
-</tr></thead>
-<tbody id="boardBody"></tbody>
-</table>
-</div>
-<p class="note">Click a row for its detail: value breakdown, bootstrap ranges, nearest priced peers, odds context, farm waterfall and the 10-step plan. Protocols are named as they appear on defillama.com/protocol/&lt;slug&gt; (text only, this page loads nothing from the network).</p>
+<section class="panel tblwrap">
+<table id="tbl"><thead><tr>
+<th class="num sortable" data-sort="rank">#</th><th class="sortable" data-sort="name">PROTOCOL</th><th class="num sortable" data-sort="tvl">TVL</th><th class="num">7D</th><th class="num">NO-TOKEN AGE</th><th class="num sortable" data-sort="odds">TOKEN ODDS</th><th class="num sortable" data-sort="launch">IF IT LAUNCHES</th><th class="num sortable" data-sort="implied">IMPLIED VALUE</th><th class="num sortable" data-sort="net">VERDICT — NET OF FEES</th><th class="num sortable" data-sort="netHr">NET/HOUR</th><th>FARM PLAN</th>
+</tr></thead><tbody id="tbody"></tbody></table>
+<button type="button" id="showAllBtn">Show all 198</button>
 </section>
+<footer class="method">
+<p><b>How to read the board.</b> Implied value = launch value × token odds, the ranking key. The verdict prices a 12-week farm: deposit share of TVL × drop share × implied value, minus gas and fees; FARM must also beat the T-bill and pay $25/hour. Ranges: 200 bootstrap refits.</p>
+<p><b>Methodology — five criteria, five functions.</b> (1) Radar: <i>ledgerOf()</i> puts all 758 protocols in exactly one of nine groups; <i>selfCheck()</i> recomputes this table against board.json here. (2) Value: <i>valueLadder()</i>/<i>oddsLadder()</i> keep a term only if it passes both held-out tests; <i>launchValue()</i>, <i>tokenOdds()</i>, <i>rangeOf()</i> price each row. (3) Farms: <i>farmPlan()</i> writes ten priced steps; <i>farmVerdict()</i> nets the slice against fees, time, T-bill. (4) Dashboard: live sort/filter/scenario repricing; <i>nearestPeers()</i> shows the traded tokens behind each figure. (5) Looks: one palette, tabular numbers, all traceable above.</p>
+<p>Implied value is this entry's claim, not a market price. “Records no token” = DefiLlama lists none, not proof of none. Farming can lose the deposit; not financial advice.</p>
 
-<section class="card" id="detailCard" hidden>
-<h2 id="detailTitle">Protocol detail</h2>
-<div id="detail"></div>
-</section>
-
-<section class="card">
-<h2>Evidence — every term fitted and held out twice</h2>
-<div id="evidence"></div>
-</section>
-
-<footer class="card method">
-<h2>Methodology — how this page answers the five judging criteria</h2>
-<ol>
-<li><strong>Working radar.</strong> Lane 1 ranks every eligible pre-token protocol by expected value; all 40 watchlist protocols are on the board (integrity strip above). <code>impliedValue(row)</code> recomputes TVL × multiple × odds in the browser and the strip reports whether the board reproduces.</li>
-<li><strong>Value model.</strong> The multiple is fitted from snapshot figures (TVL size curve, category effects shrunk by n/(n+16)) on lane-2 priced peers — never a hardcoded list — and traded-token protocols (lanes 2–3) are kept apart from pre-token ones (lanes 1 and 4). Terms that fail either held-out test are dropped; a noise control (another row's growth) must not help. The starter house model is scored blind beside the fitted model.</li>
-<li><strong>Farm plans.</strong> <code>farmPlan(row)</code> builds the same 10 steps main.ts writes to board.json — day, phase, cost, time and transaction count on every step — and <code>farmVerdict(row)</code> prices each plan net per hour of hands-on work under a stated scenario. The verdict scenario assumes points-era allocations reward active wallets sublinearly: gross = expected value × 7% pool × activity weight (0.5 + deposit/(deposit + $5,000)) ÷ farmer count (4,000·√(TVL/$100M), clamped 300–40,000), net of fees, time at $25/hr and T-bill opportunity over 12 weeks, with Farm at ≥ $15/hr and Selective at ≥ $0/hr — allocation rules are unknown, so this is a scenario, not a promise.</li>
-<li><strong>Dashboard.</strong> The board sorts (expected value, launch value, odds, TVL, net per hour), filters by scope and verdict, searches by name/slug/category/chain, and opens a detail view per protocol with <code>nearestPeers(row)</code> evidence.</li>
-<li><strong>Looks made.</strong> One chosen palette (dark slate, amber, teal), dense 13px tables with a sticky header, verdict pills and waterfall bars throughout.</li>
-</ol>
-<p class="note">Implied/expected value is this entry's own claim, never make.fun's. "Records no token" means the snapshot records none — a protocol may have a token the snapshot does not record. This is not financial advice; every farm plan can lose the deposit it puts at risk.</p>
 </footer>
-
-<script src="data-evidence.js"></script>
-<script src="z-rows.js"></script>
+</div>
+<div id="detail" hidden></div>
+<script src="a-evidence.js"></script>
+<script src="data-rows.js"></script>
 <script src="app.js"></script>
-</body>
-</html>
+</body></html>

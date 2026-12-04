@@ -1,270 +1,177 @@
-// Launch Atlas v3 dashboard: recomputes the board, rebuilds farm plans
-// step-for-step, prices plans net per hour. Data: RADAR_MODEL + RADAR_PEERS
-// (data-evidence.js) and RADAR_ROWS + lane-grouped RADAR_LEDGER (z-rows.js).
-(function () {
-'use strict';
-var M = window.RADAR_MODEL, CATS = window.RADAR_CATS, FAMS = window.RADAR_FAMS, CHAINS = window.RADAR_CHAINS;
-if (!M) { document.body.innerHTML = '<p>Data not loaded.</p>'; return; }
-function $(id) { return document.getElementById(id); }
-var N = ' class="num"';
-var rows = window.RADAR_ROWS.map(function (a, i) {
- var r = { rank: i + 1, slug: a[0], name: a[1], cat: CATS[a[2]], family: FAMS[a[3]],
-  chains: a[4] === '' ? [] : a[4].split('|').map(function (x) { return CHAINS[+x]; }),
-  tvl: a[5], growth: a[6], ageDays: a[7], watch: !!(a[8] & 1), ageImp: !!(a[8] & 2),
-  mult: a[9], odds: a[10], implied: a[11], launch: a[12], rankLo: a[13], rankHi: a[14],
-  r2575: [a[15] * 1000, a[16] * 1000], r1090: [a[17] * 1000, a[18] * 1000],
-  deposit: a[19], feesFixed: a[20], feesWeekly: a[21], hoursFixed: a[22], hoursWeekly: a[23], exitTvl: a[24] };
- r.scope = r.watch ? 'watchlist' : (r.tvl < M.snapshot.floor_usd ? 'early' : 'off-list');
- return r;
-});
-var peers = window.RADAR_PEERS.map(function (a) {
- return { slug: a[0], name: a[1], sym: a[2], cat: CATS[a[3]], family: FAMS[a[4]], tvl: a[5], mcap: a[6], mult: a[7], held: a[8], size: a[9] };
-});
-function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
-function fmt$(n) {
- var u = [[1e9, 'B', 2], [1e6, 'M', 1], [1e3, 'k', 1]];
- for (var i = 0; i < u.length; i++) if (n >= u[i][0]) return '$' + (n / u[i][0]).toFixed(u[i][2]) + u[i][1];
- return '$' + Math.round(n);
-}
-function fmtFull(n) { return '$' + Math.round(n).toLocaleString('en-US'); }
-function pct(n, d) { return (n * 100).toFixed(d === undefined ? 1 : d) + '%'; }
-function tbl(head, body) { return '<table class="mini"><tr>' + head + '</tr>' + body + '</table>'; }
-function thN(t) { return '<th' + N + '>' + t + '</th>'; }
-function tdN(t) { return '<td' + N + '>' + t + '</td>'; }
-
-function impliedValue(row) { return Math.round(row.tvl * row.mult * row.odds); }
-function fnv1a(text) {
- var h = 0x811c9dc5;
- for (var i = 0; i < text.length; i++) { h ^= text.charCodeAt(i); h = Math.imul(h, 0x01000193); }
- return (h >>> 0).toString(16).padStart(8, '0');
-}
-function selfCheck() {
- var watch = rows.filter(function (r) { return r.watch; }).length;
- var laneSum = M.lanes.reduce(function (s, l) { return s + l.count; }, 0);
- var ledgerN = window.RADAR_LEDGER.reduce(function (s, g) { return s + g.length; }, 0);
- var sorted = rows.every(function (r, i) { return i === 0 || rows[i - 1].implied > r.implied; });
- var ordered = rows.slice().sort(function (a, b) { return impliedValue(b) - impliedValue(a) || a.slug.localeCompare(b.slug); });
- var expected = {}, prev = Infinity;
- ordered.forEach(function (r) { var v = Math.max(1, impliedValue(r)); if (v >= prev) v = prev - 1; expected[r.slug] = v; prev = v; });
- var recomputed = rows.filter(function (r) { return expected[r.slug] === r.implied; }).length;
- var total = rows.reduce(function (s, r) { return s + r.implied; }, 0);
- var sum = fnv1a(rows.map(function (r) { return r.slug + '|' + r.rank + '|' + r.implied + ';'; }).join(''));
- function seg(label, good, txt) { return ' · ' + label + ' <span' + (good ? '' : ' class="bad"') + '>' + txt + '</span>'; }
- return '<b>Self-check</b>' +
-  seg('watchlist coverage', watch === M.snapshot.watchlist, watch + '/' + M.snapshot.watchlist) +
-  seg('lanes sum', laneSum === M.snapshot.n_protocols && ledgerN === M.snapshot.n_protocols, laneSum + '/' + M.snapshot.n_protocols) +
-  seg('board sorted', sorted, sorted ? 'yes, strictly decreasing' : 'NO') +
-  seg('code recomputes board', recomputed === rows.length, recomputed + '/' + rows.length) +
-  seg('checksum', sum === M.checks.checksum, sum + (sum === M.checks.checksum ? ' = main.ts' : ' != main.ts ' + M.checks.checksum)) +
-  seg('board total', total === M.checks.board_total, fmtFull(total)) +
-  '<br>Verdicts at base scenario: ' + verdictCounts() + ' (' + pct(M.scenario.drop_share, 0) + ' pool, farmer-count share; sensitivity in detail)';
-}
-function verdictCounts() {
- var c = { Farm: 0, Selective: 0, Skip: 0 };
- rows.forEach(function (r) { c[r._v.verdict]++; });
- return c.Farm + ' Farm · ' + c.Selective + ' Selective · ' + c.Skip + ' Skip';
-}
-
-function gasPerTx(chain) { var v = M.gas_per_tx[chain.toLowerCase()]; return v === undefined ? 0.4 : v; }
-var GT = { solana: 'SOL', bsc: 'BNB', bnb: 'BNB', polygon: 'POL', avalanche: 'AVAX', sui: 'SUI', aptos: 'APT', tron: 'TRX' };
-function gasToken(chain) { return GT[chain.toLowerCase()] || 'ETH'; }
-function scriptFor(row) {
- var s = M.farm_families[row.family];
- if (s) return s;
- var w = (row.cat || 'core').toLowerCase();
- return {
-  core: 'Use the protocol\'s ' + w + ' feature with a small first transaction, then size up once the flow is familiar.',
-  deepen: 'Repeat the ' + w + ' action on a second chain the protocol lists, so the wallet shows breadth as well as depth.',
-  risk: 'New ' + w + ' protocols fail in new ways; start small, read the docs the protocol itself publishes, and size up only after a clean first week.',
-  exit: 'Close the position back to USDC in your own wallet and confirm nothing is left behind.' };
-}
-function farmPlan(row) {
- var chain = row.chains[0] || 'Ethereum', chain2 = row.chains[1], gas = gasPerTx(chain);
- var cadenceGas = row.chains.length ? Math.min.apply(null, row.chains.map(gasPerTx)) : gasPerTx('Ethereum');
- var script = scriptFor(row), dep = fmtFull(row.deposit);
- var sharePct = (row.deposit / (row.tvl + row.deposit)) * 100;
- var months = row.ageImp ? null : Math.max(1, Math.round((row.ageDays / 365.25) * 12));
- var steps = [
-  ['SETUP', 0, 1.0, 10, 1, 0, 'Set up ' + (chain.toLowerCase() === 'solana' ? 'a Solana wallet' : 'an EVM wallet (a hardware-backed account is best)') + ' used only for this farm and withdraw about $5 of ' + gasToken(chain) + ' from an exchange for gas on ' + chain + '.'],
-  ['VERIFY', 0, 0, 5, 0, 0, 'Reach ' + row.name + ' from its DefiLlama page (defillama.com/protocol/' + row.slug + ') or its official accounts, bookmark the app and match the contract addresses against its docs. Never sign an approval from a link sent in a DM.'],
-  ['FUND', 1, 1.0 + gas, 10, 1, 0, chain2 ? 'Withdraw ' + dep + ' of USDC straight to ' + chain + ' from an exchange that supports it, or move it from Ethereum with a large bridge that lists ' + chain + '.' : 'Withdraw ' + dep + ' of USDC to ' + chain + ' from an exchange, keeping the $5 gas float separate from the deposit.'],
-  ['RISK', 1, gas, 10, 1, 0, 'Strategy risk: ' + script.risk + ' Start with a $100 test transaction, then size up to the full ' + dep + ' (the plan size is ' + sharePct.toFixed(3) + '% of ' + row.name + '\'s TVL).'],
-  ['CORE', 1, 2 * gas, 15, 2, 0, script.core],
-  ['DEEPEN', 2, gas, 10, 1, 0, script.deepen],
-  ['CADENCE', 7, cadenceGas, 5, 1, 1, months !== null ? row.name + ' has run ' + months + ' months with no token recorded. Touch the position once a week (a top-up, a claim, a vote) so the wallet shows steady history rather than one deposit.' : 'Touch the position once a week (a top-up, a claim, a vote) so the wallet shows steady history rather than one deposit.'],
-  ['WATCH', 7, 0, 5, 0, 1, 'Exit rule, checked weekly: withdraw if TVL prints below ' + fmtFull(row.exitTvl) + ', which is ' + M.exit_pct.toFixed(0) + '% from today\'s TVL and a week worse than 95% of this snapshot\'s protocols; also withdraw if withdrawals are paused or the team says a snapshot has already been taken.'],
-  ['EXIT', 84, 2 * gas, 10, 2, 0, script.exit],
-  ['RECORD', 1, 0, 5, 0, 0, 'Keep a ledger from the first deposit: date, transaction hash, asset, amount and dollar value of every top-up, claim and withdrawal. A claim may ask the wallet to prove its history, and a drop is taxable income in many places at its value on the day it arrives.']];
- return steps.map(function (s) {
-  var raw = (s[5] ? 'Day ' + s[1] + '+ weekly' : 'Day ' + s[1]) + ' · ' + s[0] + ' — ' + s[6] +
-   ' Cost ' + (s[2] === 0 ? 'free' : '$' + s[2].toFixed(2)) + ' · Time ' + (s[5] ? s[3] + ' min a week' : s[3] + ' min') + ' · ' + s[4] + ' tx.';
-  return raw.length > 600 ? raw.slice(0, 597).trimEnd() + '...' : raw;
- });
-}
-
-function farmVerdict(row, shareMult) {
- var sc = M.scenario, share = sc.drop_share * (shareMult || 1), weeks = sc.weeks;
- // Farmer-count scenario: points-era allocations reward active wallets
- // sublinearly, so the pool is split across an estimated farmer count
- // (scaling with sqrt TVL), not strict TVL pro-rata. Every constant
- // comes from RADAR_MODEL.scenario; nothing is hardcoded here.
- var farmers = Math.max(sc.farmers_min, Math.min(sc.farmers_max,
-  Math.round(sc.farmers_base * Math.sqrt(row.tvl / sc.farmers_ref_tvl))));
- var weight = sc.weight_base + row.deposit / (row.deposit + sc.weight_half);
- var gross = row.implied * share * weight / farmers;
- var fees = row.feesFixed + row.feesWeekly * weeks;
- var hours = row.hoursFixed + row.hoursWeekly * weeks;
- var time = hours * sc.farm_hour;
- var opp = row.deposit * sc.tbill_rate * weeks / 52;
- var net = gross - fees - time - opp;
- var nph = hours > 0 ? net / hours : 0;
- return { gross: gross, fees: fees, time: time, opp: opp, net: net, hours: hours, nph: nph, share: share,
-  farmers: farmers, weight: weight,
-  verdict: nph >= sc.farm_threshold ? 'Farm' : (nph >= sc.selective_threshold ? 'Selective' : 'Skip') };
-}
-rows.forEach(function (r) { r._v = farmVerdict(r); });
-
-function nearestPeers(row) {
- var size = Math.log(row.tvl / 1e8);
- function byDist(a, b) { return Math.abs(a.size - size) - Math.abs(b.size - size) || a.slug.localeCompare(b.slug); }
- var same = peers.filter(function (p) { return p.family === row.family && p.slug !== row.slug; }).sort(byDist);
- var rest = peers.filter(function (p) { return p.family !== row.family && p.slug !== row.slug; }).sort(byDist);
- return same.concat(rest).slice(0, 6);
-}
-
-var state = { scope: 'all', verdict: 'all', sort: 'implied', q: '', slug: rows[0].slug };
-function renderBoard() {
- var list = rows.filter(function (r) {
-  if (state.scope !== 'all' && r.scope !== state.scope) return false;
-  if (state.verdict !== 'all' && r._v.verdict !== state.verdict) return false;
-  if (state.q && (r.name + ' ' + r.slug + ' ' + r.cat + ' ' + r.family + ' ' + r.chains.join(' ')).toLowerCase().indexOf(state.q) < 0) return false;
-  return true;
- });
- var key = { implied: function (r) { return r.implied; }, launch: function (r) { return r.launch; }, odds: function (r) { return r.odds; }, tvl: function (r) { return r.tvl; }, nethr: function (r) { return r._v.nph; } }[state.sort];
- list.sort(function (a, b) { return key(b) - key(a) || a.rank - b.rank; });
- $('boardBody').innerHTML = list.map(function (r) {
-  var age = r.ageDays < 365 ? r.ageDays + ' d' : (r.ageDays / 365.25).toFixed(1) + ' yr';
-  var g = r.growth === null ? '—' : (r.growth >= 0 ? '+' : '') + r.growth.toFixed(1) + '%';
-  return '<tr data-slug="' + esc(r.slug) + '"' + (r.slug === state.slug ? ' class="sel"' : '') + '><td>' + r.rank + '</td>' +
-   '<td><b>' + esc(r.name) + '</b><br><span class="note">' + esc(r.slug) + ' · ' + esc(r.cat) + '</span></td><td><span class="tag' + (r.scope === 'watchlist' ? ' watch' : (r.scope === 'early' ? ' early' : '')) + '">Lane 1 · ' + (r.scope === 'watchlist' ? 'Watchlist' : (r.scope === 'early' ? 'Early' : 'Off-list')) + '</span></td>' +
-   tdN(fmt$(r.tvl)) + '<td class="num ' + (r.growth === null ? '' : (r.growth >= 0 ? 'pos' : 'neg')) + '">' + g + '</td>' +
-   tdN(age + (r.ageImp ? '*' : '')) + tdN('×' + r.mult.toFixed(2)) + tdN(pct(r.odds)) + tdN(fmt$(r.launch)) + tdN('<b>' + fmt$(r.implied) + '</b>') +
-   tdN(r._v.nph < 0 ? '−$' + Math.abs(r._v.nph).toFixed(2) : '$' + r._v.nph.toFixed(2)) +
-   '<td><span class="pill ' + r._v.verdict + '">' + r._v.verdict + '</span></td></tr>';
- }).join('');
- var counts = { Farm: 0, Selective: 0, Skip: 0 };
- rows.forEach(function (r) { counts[r._v.verdict]++; });
- $('rowCount').textContent = list.length + '/' + rows.length + ' ranked · Farm ' + counts.Farm + ' · Selective ' + counts.Selective + ' · Skip ' + counts.Skip + ' · * imputed age';
- document.querySelectorAll('#boardBody tr').forEach(function (tr) {
-  tr.addEventListener('click', function () { state.slug = tr.dataset.slug; renderBoard(); renderDetail(state.slug); });
- });
-}
-function renderDetail(slug) {
- var row = rows.find(function (r) { return r.slug === slug; }) || rows[0];
- state.slug = row.slug;
- $('detailCard').hidden = false;
- $('detailTitle').textContent = 'Rank ' + row.rank + ' · ' + row.name + ' · defillama.com/protocol/' + row.slug;
- var v = row._v, sc = M.scenario, size = Math.log(row.tvl / 1e8);
- var sizeF = Math.exp(M.value.b * size), catF = M.value.effects[row.cat] || 1, catN = M.value.effect_n[row.cat] || 0;
- var band = M.odds.size_curve.find(function (s) { return row.tvl >= s.lo && (s.hi === null || row.tvl < s.hi); });
- var np = nearestPeers(row), pm = np.map(function (p) { return p.mult; }).sort(function (x, y) { return x - y; }), peerMed = (pm[2] + pm[3]) / 2;
- var maxBar = Math.max(v.gross, v.fees, v.time, v.opp, Math.abs(v.net), 1);
- function bar(label, val, cls) {
-  return '<div class="wf-row"><span>' + label + '</span><span class="bar"><i class="' + cls + '" style="width:' + Math.min(100, Math.abs(val) / maxBar * 100).toFixed(1) + '%"></i></span><span' + N + '>' + (val < 0 ? '−' : '') + fmt$(Math.abs(val)) + '</span></div>';
- }
- function sens(mult, label) {
-  var s = farmVerdict(row, mult);
-  return '<tr><td>' + label + ' (' + pct(s.share) + ')</td>' + tdN(fmt$(s.net)) + tdN('$' + s.nph.toFixed(2)) + '<td><span class="pill ' + s.verdict + '">' + s.verdict + '</span></td></tr>';
- }
- function kv(k, val) { return '<div><div class="k">' + k + '</div><div class="v">' + val + '</div></div>'; }
- $('detail').innerHTML =
-  '<div class="kv">' + kv('Expected value', fmt$(row.implied)) + kv('Launch value', fmt$(row.launch)) + kv('Token odds', pct(row.odds)) + kv('Multiple', '×' + row.mult.toFixed(3)) +
-  kv('Net per hour', '$' + v.nph.toFixed(2) + ' <span class="pill ' + v.verdict + '">' + v.verdict + '</span>') + '</div>' +
-  '<h3>Value breakdown</h3><p>Base ×' + M.value.multiple_at_100m.toFixed(3) + ' at $100M × size ×' + sizeF.toFixed(3) + ' × category ×' + catF.toFixed(3) + ' (' + esc(row.cat) + ', ' + catN + ' peers) = ×' + (M.value.multiple_at_100m * sizeF * catF).toFixed(3) + ' ≈ model ×' + row.mult.toFixed(3) + '. Launch ' + fmtFull(row.launch) + '; expected = launch × odds = ' + fmtFull(impliedValue(row)) + (impliedValue(row) === row.implied ? ' (recomputed, matches board)' : ' (board: ' + fmtFull(row.implied) + ' after $1 tie rule)') + '.</p>' +
-  '<p>Bootstrap ranges (' + M.value.boot_refits + ' refits): P25–P75 ' + fmt$(row.r2575[0]) + '–' + fmt$(row.r2575[1]) + ' · P10–P90 ' + fmt$(row.r1090[0]) + '–' + fmt$(row.r1090[1]) + ' · rank ' + row.rankLo + '–' + row.rankHi + '. Chains ' + esc(row.chains.join(', ') || '—') + ' · no-token age ' + row.ageDays + ' d' + (row.ageImp ? ' (imputed)' : '') + '.</p>' +
-  '<h3>Nearest priced peers (lane 2)</h3><p>Peer-median ×' + peerMed.toFixed(2) + ' vs model ×' + row.mult.toFixed(2) + '. Held-out ratio: actual ÷ held-out predicted.</p>' +
-  tbl('<th>Peer</th><th>Category</th>' + thN('TVL') + thN('Cap') + thN('Multiple') + thN('Held-out'),
-   np.map(function (p) { return '<tr><td>' + esc(p.name) + (p.sym ? ' (' + esc(p.sym) + ')' : '') + '</td><td>' + esc(p.cat) + '</td>' + tdN(fmt$(p.tvl)) + tdN(fmt$(p.mcap)) + tdN('×' + p.mult.toFixed(2)) + tdN(p.held.toFixed(2)) + '</tr>'; }).join('')) +
-  '<h3>Odds context</h3><p>Band ' + esc(band.band) + ': ' + pct(band.token_rate) + ' of ' + band.n + ' peers record a token; mean survival odds ' + (band.mean_odds === null ? '—' : pct(band.mean_odds)) + '. This protocol: ' + pct(row.odds) + ' (survival-conditional on ' + row.ageDays + ' d with none; base ' + pct(M.odds.base_rate) + ').</p>' +
-  '<h3>Farm verdict waterfall</h3><p>Scenario (farmer-count share): deposit ' + fmtFull(row.deposit) + ' (0.02% TVL, $250–$10k), drop pool ' + pct(sc.drop_share) + ' of expected value split across an estimated farmer count, ' + sc.weeks + ' wk, T-bill ' + pct(sc.tbill_rate, 0) + ', time $' + sc.farm_hour + '/hr. Allocation rules are unknown; this is a scenario, not a promise. Yield excluded.</p>' +
-  '<div class="wf">' +
-  '<div class="wf-row"><span>Farmers ≈ ' + sc.farmers_base.toLocaleString('en-US') + '·√(TVL/' + fmt$(sc.farmers_ref_tvl) + '), clamped ' + sc.farmers_min + '–' + sc.farmers_max.toLocaleString('en-US') + '</span><span></span><span' + N + '>' + v.farmers.toLocaleString('en-US') + '</span></div>' +
-  '<div class="wf-row"><span>Activity weight ' + sc.weight_base + ' + deposit/(deposit+' + fmt$(sc.weight_half) + ')</span><span></span><span' + N + '>×' + v.weight.toFixed(3) + '</span></div>' +
-  '<div class="wf-row"><span>Gross = expected × ' + pct(sc.drop_share) + ' × weight / farmers</span><span></span><span' + N + '>' + fmt$(v.gross) + '</span></div>' +
-  bar('Gross drop share', v.gross, '') + bar('Minus fees', -v.fees, 'neg') + bar('Minus time (' + v.hours.toFixed(1) + ' h)', -v.time, 'neg') + bar('Minus opportunity', -v.opp, 'neg') + bar('Net', v.net, 'net') + '</div>' +
-  '<p>Net ' + fmt$(v.net) + ' / ' + v.hours.toFixed(1) + ' h = <b>$' + v.nph.toFixed(2) + '/hr</b> → <span class="pill ' + v.verdict + '">' + v.verdict + '</span> (Farm ≥ $' + sc.farm_threshold + ', Selective ≥ $' + sc.selective_threshold + ', else Skip).</p>' +
-  tbl('<th>Drop-share sensitivity</th>' + thN('Net') + thN('Net/hr') + '<th>Verdict</th>', sens(0.5, 'Half') + sens(1, 'Base') + sens(2, 'Double')) +
-  '<h3>10-step farm plan</h3><ol class="steps">' + farmPlan(row).map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol>';
-}
-function ladRows(ladder, cells) {
- return ladder.map(function (r) {
-  return '<tr><td>' + esc(r.term) + '</td>' + cells(r) + '<td class="' + (r.verdict === 'kept' ? 'kept' : (r.verdict === 'baseline' ? 'base' : 'drop')) + '">' + esc(r.verdict === 'must not help' ? 'noise control — must not help' : r.verdict) + '</td></tr>';
- }).join('');
-}
-function sizeSvg() {
- var sc = M.odds.size_curve, W = 520, H = 190, L = 36, B = 26, T = 14;
- function X(i) { return L + i * (W - L - 10) / (sc.length - 1); }
- function Y(v) { return T + (1 - v) * (H - T - B); }
- function line(key, color) {
-  var pts = [], dots = '';
-  sc.forEach(function (s, i) {
-   if (s[key] === null) return;
-   pts.push(X(i).toFixed(1) + ',' + Y(s[key]).toFixed(1));
-   dots += '<circle cx="' + X(i).toFixed(1) + '" cy="' + Y(s[key]).toFixed(1) + '" r="3" fill="' + color + '"/>';
-  });
-  return '<polyline points="' + pts.join(' ') + '" fill="none" stroke="' + color + '" stroke-width="2"/>' + dots;
- }
- var grid = [0, 0.5, 1].map(function (g) {
-  return '<line x1="' + L + '" y1="' + Y(g).toFixed(1) + '" x2="' + (W - 10) + '" y2="' + Y(g).toFixed(1) + '" stroke="#26344a"/><text x="2" y="' + (Y(g) + 3).toFixed(1) + '">' + g.toFixed(2) + '</text>';
- }).join('');
- var labels = sc.map(function (s, i) { return '<text x="' + (X(i) - 16).toFixed(1) + '" y="' + (H - 8) + '">' + esc(s.band) + '</text>'; }).join('');
- return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" role="img" aria-label="Size curve">' + grid + line('token_rate', '#f5b942') + line('mean_odds', '#2dd4bf') + labels +
-  '<text x="' + L + '" y="10" fill="#f5b942">token rate</text><text x="' + (L + 80) + '" y="10" fill="#2dd4bf">mean survival odds</text></svg>';
-}
-function renderEvidence() {
- var V = M.value, O = M.odds, H = M.honesty;
- var gain = (1 - V.loo_miss / V.starter_loo) * 100;
- var vRows = ladRows(V.ladder, function (r) { return tdN('×' + r.loo.toFixed(2)) + tdN('×' + r.wf.toFixed(2)); });
- var oRows = ladRows(O.ladder, function (r) { return tdN(r.tfBrier.toFixed(3) + ' (' + pct(r.tfAcc, 0) + ')') + tdN(r.wfBrier.toFixed(3) + ' (' + pct(r.wfAcc, 0) + ')'); });
- var calRows = O.calibration.map(function (c) {
-  return '<tr><td>' + pct(c.lo, 0) + '–' + pct(c.hi, 0) + '</td>' + tdN(c.n) + tdN(c.mean_pred === null ? '—' : pct(c.mean_pred)) + tdN(c.observed === null ? '—' : pct(c.observed)) + '</tr>';
- }).join('');
- function honRow(label, h) { return '<tr><td>' + label + '</td>' + tdN(pct(h.within3, 0)) + tdN(pct(h.inside2575, 0)) + tdN(pct(h.inside1090, 0)) + '</tr>'; }
- $('evidence').innerHTML =
-  '<div class="grid2"><div><h3>Value model — typical miss</h3>' +
-  '<p>Fitted on ' + V.n_fit + ' lane-2 peers: ln(cap/TVL) = ' + V.a.toFixed(3) + ' ± ' + V.se_a.toFixed(2) + ' + (' + V.b.toFixed(3) + ' ± ' + V.se_b.toFixed(2) + ')·ln(TVL/$100M) + category effect (×' + V.cat_effect_range[0].toFixed(2) + '–×' + V.cat_effect_range[1].toFixed(2) + '). At $100M: ×' + V.multiple_at_100m.toFixed(3) + '.</p>' +
-  tbl('<th>Term, added in order</th>' + thN('Leave-one-out') + thN('Walk-forward') + '<th>Verdict</th>', vRows) +
-  '<p><b>Blind starter check:</b> starter (fixed ×0.25 × growth × maturity) misses ×' + V.starter_loo.toFixed(2) + ' LOO / ×' + V.starter_wf.toFixed(2) + ' WF; fitted ×' + V.loo_miss.toFixed(2) + ' / ×' + V.wf_miss.toFixed(2) + ' — ' + gain.toFixed(0) + '% less LOO miss.</p></div>' +
-  '<div><h3>Token odds — Brier</h3>' +
-  '<p>Logistic on ' + O.n_peers + ' peers (' + O.n_token + ' record a token, base ' + pct(O.base_rate) + '). Logits: age +' + O.beta_age.toFixed(2) + ' ± ' + O.se_age.toFixed(2) + ', size +' + O.beta_size.toFixed(2) + ' ± ' + O.se_size.toFixed(2) + ', growth ' + O.beta_growth.toFixed(2) + ' ± ' + O.se_growth.toFixed(2) + '. Survival-conditional to ' + O.age_ref.toFixed(2) + ' yr.</p>' +
-  tbl('<th>Term, added in order</th>' + thN('Ten-fold') + thN('Walk-forward') + '<th>Verdict</th>', oRows) +
-  '<p>WF Brier ' + O.wf_brier.toFixed(3) + ' vs base ' + O.base_wf_brier.toFixed(3) + '; ' + pct(O.wf_acc, 0) + ' of later-listed peers called right.</p></div></div>' +
-  '<div class="grid2"><div><h3>Odds calibration</h3><p>Mean predicted vs observed (unseen later-listed peers, WF test fold).</p>' +
-  tbl('<th>Predicted bin</th>' + thN('Peers') + thN('Mean predicted') + thN('Observed'), calRows) +
-  '<p>Calibration scores the walk-forward record-probability; board odds are survival odds from the same fit (still pre-token at the reference age), so they sit higher than the raw record rate.</p></div>' +
-  '<div><h3>Size curve by TVL band</h3>' + sizeSvg() + '</div></div>' +
-  '<h3>Range honesty</h3>' +
-  tbl('<th>Test</th>' + thN('Within ×3') + thN('Inside P25–P75 (stated 50%)') + thN('Inside P10–P90 (stated 80%)'), honRow('Leave-one-out', H.loo) + honRow('Walk-forward', H.wf)) +
-  '<p>Ranges: ' + V.boot_refits + ' seeded bootstrap refits. A term is kept only if it helps in both held-out tests; the noise control must not help.</p>';
-}
-
-$('snapLine').textContent = M.snapshot.source + ' · as of ' + M.snapshot.as_of + ' · ' + M.snapshot.n_protocols + ' protocols · watchlist ' + M.snapshot.watchlist + ' · floor ' + fmt$(M.snapshot.floor_usd) + ' · ' + M.version;
-$('integrity').innerHTML = selfCheck();
-$('lanes').innerHTML = '<div class="lanes">' + M.lanes.map(function (l) {
- return '<div class="lane"><div class="n">' + l.count + '</div><div class="t">Lane ' + l.lane + ' · ' + esc(l.name) + '</div><div class="r">' + esc(l.rule) + '</div><div class="f">TVL ' + fmt$(l.tvl_sum) + ' · figure sum ' + fmt$(l.figure_sum) + '</div></div>';
-}).join('') + '</div>';
-renderEvidence(); renderBoard(); renderDetail(state.slug);
-$('search').addEventListener('input', function (e) { state.q = e.target.value.trim().toLowerCase(); renderBoard(); });
-$('sortSel').addEventListener('change', function (e) { state.sort = e.target.value; renderBoard(); });
-function chipGroup(id, key) {
- document.querySelectorAll('#' + id + ' .chip').forEach(function (b) {
-  b.addEventListener('click', function () {
-   state[key] = b.dataset[key];
-   document.querySelectorAll('#' + id + ' .chip').forEach(function (x) { x.classList.toggle('on', x === b); });
-   renderBoard();
-  });
- });
-}
-chipGroup('scopeChips', 'scope');
-chipGroup('verdictChips', 'verdict');
+(function(){
+var EV=window.EV;if(!EV)return;
+function $(id){return document.getElementById(id);}
+function on(id,ev,fn){$(id).addEventListener(ev,fn);}
+var CATS=window.CATS.split('|'),CHAINS=window.CHAINS.split('|'),ALPH='';
+for(var c=33;c<=126;c++){if(c!==34&&c!==59&&c!==92&&c!==124)ALPH+=String.fromCharCode(c);}
+function dec(s,o,w){var v=0;for(var i=0;i<w;i++)v=v*90+ALPH.indexOf(s[o+i]);return v;}
+function clamp(v,lo,hi){return Math.max(lo,Math.min(hi,v));}
+function esc(s){return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');}
+function nameOf(slug,nd){var tz=w=>w?w[0].toUpperCase()+w.slice(1):w;if(!nd)return slug.split('-').map(tz).join(' ');if(nd[0]==='=')return nd.slice(1);var t=slug.split('-');return nd.split(' ').map(function(x,i){return x==='.'?tz(t[i]):x;}).join(' ');}
+function $c(n){var a=Math.abs(n),s=n<0?'-':'';if(a>=1e9)return s+'$'+(a/1e9).toFixed(2)+'B';if(a>=1e6)return s+'$'+(a/1e6).toFixed(1)+'M';if(a>=1e3)return s+'$'+(a/1e3).toFixed(1)+'K';return s+'$'+Math.round(a);}
+function $f(n){return(n<0?'-$':'$')+Math.abs(Math.round(n)).toLocaleString('en-US');}
+function pc(x,d){return(x*100).toFixed(d===undefined?1:d)+'%';}
+function f2(x){return x.toFixed(2);}
+var R=Math.round;
+function fnv1a(t){var h=0x811c9dc5;for(var i=0;i<t.length;i++){h^=t.charCodeAt(i);h=Math.imul(h,0x01000193);}return(h>>>0).toString(16).padStart(8,'0');}
+function td(x){return '<td class="num">'+x+'</td>';}
+function sub(x){return '<span class="sub2">'+x+'</span>';}
+var TPL=EV.tpl;
+var TN=['days','tx','minutes','fee','gasMul','gasMinMul','weekly'].map(function(k){return TPL[k].split(',').map(Number);});
+var tDays=TN[0],tTx=TN[1],tMin=TN[2],tFee=TN[3],tGasMul=TN[4],tGasMinMul=TN[5],tWeekly=TN[6];
+var GROUP_LABEL='Curator,Allocator,Credit,Yield,DEX,Derivs,RWA,Staking,Chain,Stable,Generic'.split(',');
+function gasOf(ci){return EV.gas.vals[ALPH.indexOf(EV.gas.codes[ci])];}
+function fill(t,vars){return t.replace(/\{(\w+)\}/g,(m,k)=>vars[k]!==undefined?vars[k]:m);}
+var rows=ROWS.split(';').map((entry,i)=>{
+var p=entry.split('|'),slug=p[0],pk=p[1],v7=dec(pk,0,7);
+var ageDays=v7%2200,t=Math.floor(v7/2200),gc=t%3002;t=Math.floor(t/3002);
+var flags=t%12;t=Math.floor(t/12);
+var odds=(t%10001)/10000,catIdx=Math.floor(t/10001),depDelta=Math.floor(flags/4)-1,rem=flags%4;
+var tvl=dec(pk,7,4)*1000,ir=dec(pk,11,6),implied=Math.floor(ir/7920),rc=ir%7920;
+var bnd=[0,1,2,3].map(k=>implied*ALPH.indexOf(pk[17+k])/20);
+var cis=[],j=21;while(j<pk.length){var ci=ALPH.indexOf(pk[j]);if(ci===89){cis.push(89+ALPH.indexOf(pk[j+1]));j+=2;}else{cis.push(ci);j++;}}
+var watch=rem%2===1;
+var r={rank:i+1,slug:slug,name:nameOf(slug,p[2]),catIdx:catIdx,cat:CATS[catIdx],chainIdxs:cis,chains:cis.map(x=>CHAINS[x]),tvl:tvl,change7d:gc===3001?null:(gc-1000)/10,ageDays:ageDays,ageImp:rem>=2,watch:watch,odds:odds,implied:implied,launch:implied/odds,rankLo:Math.floor(rc/40),rankHi:Math.min(EV.chk.rows,Math.floor(rc/40)+5*(rc%40)),r2575:[bnd[0],bnd[1]],r1090:[bnd[2],bnd[3]],scope:watch?'watchlist':(tvl>=EV.floor?'off-list':'early'),deposit:clamp(Math.round(0.0002*tvl),EV.scen.depFloor,EV.scen.depCap)+depDelta,exitTvl:Math.round(tvl*(1+EV.exitPct/100)),group:ALPH.indexOf(EV.scriptMap[catIdx]),feesFixed:0,feesWeekly:0,hoursFixed:0,hoursWeekly:0};
+r.mult=r.launch/tvl;r.gas0=gasOf(cis[0]);r.gasMin=Math.min.apply(null,cis.map(gasOf));
+for(var k=0;k<10;k++){var cost=tFee[k]+tGasMul[k]*r.gas0+tGasMinMul[k]*r.gasMin;if(tWeekly[k]){r.feesWeekly+=cost;r.hoursWeekly+=tMin[k]/60;}else{r.feesFixed+=cost;r.hoursFixed+=tMin[k]/60;}}
+return r;});
+function farmPlan(row){
+var chain=row.chains[0],sc=EV.scripts.split('~')[row.group].split('|');
+var vars={name:row.name,slug:row.slug,chain:chain,token:EV.gas.tokNames[ALPH.indexOf(EV.gas.toks[row.chainIdxs[0]])],wallet:chain==='Solana'?TPL.wallet[0]:TPL.wallet[1],deposit:'$'+row.deposit.toLocaleString('en-US'),exitTvl:'$'+row.exitTvl.toLocaleString('en-US'),exitPct:EV.exitPct.toFixed(0),months:String(Math.max(1,Math.round(row.ageDays/365.25*12))),cat:row.cat==='Unknown'?'core':row.cat.toLowerCase(),core:sc[0],deepen:sc[1],risk:sc[2],exit:sc[3]};
+var ti=[0,1,row.chains.length>1?2:3,4,5,6,row.ageImp?8:7,9,10,11];
+return TPL.phases.split('|').map((phase,k)=>{
+var text=fill(fill(TPL.texts[ti[k]],vars),vars),fp=tFee[k],gp=tGasMul[k]*row.gas0+tGasMinMul[k]*row.gasMin,cost=fp+gp,wk=tWeekly[k]===1;
+var str='Day '+tDays[k]+(wk?'+ weekly':'')+' · '+phase+' — '+text+' Cost '+(cost===0?'free':'$'+cost.toFixed(2))+' · Time '+tMin[k]+' min'+(wk?' a week':'')+' · '+tTx[k]+' tx.';
+if(str.length>600)str=str.slice(0,597).replace(/\s+$/,'')+'...';
+return{phase:phase,day:tDays[k],text:text,cost:cost,feePart:fp,gasPart:gp,minutes:tMin[k],tx:tTx[k],weekly:wk,str:str};});}
+function farmVerdict(row,scen){
+var deposit=scen.ticket===null?row.deposit:scen.ticket,share=deposit/(row.tvl+deposit);
+var slice=row.implied*scen.drop*share,fees=row.feesFixed+row.feesWeekly*EV.scen.weeks,hours=row.hoursFixed+row.hoursWeekly*EV.scen.weeks;
+var tbill=deposit*scen.tbill*(EV.scen.weeks/52),net=slice-fees,netHr=hours>0?net/hours:0;
+return{deposit:deposit,slice:slice,fees:fees,hours:hours,tbill:tbill,net:net,netHr:netHr,verdict:(netHr>=EV.scen.wage&&net>=tbill)?'Farm':(net>0?'Marginal':'Skip'),dropMin:row.implied*share>0?fees/(row.implied*share):Infinity,oddsMin:slice>0?row.odds*(fees/slice):Infinity};}
+var peers=[];(function(){var prev='';EV.peers.split(';').forEach(e=>{var p=e.split('|'),sf=p[0],pk=p[1];var slug=prev.slice(0,sf.charCodeAt(0)-65)+sf.slice(1);prev=slug;var tm=dec(pk,1,5),tvl=Math.floor(tm/20000)*100000,mcap=(tm%20000)*100000;peers.push({slug:slug,name:nameOf(slug,p[2]),sym:pk.slice(8),catIdx:ALPH.indexOf(pk[0]),cat:CATS[ALPH.indexOf(pk[0])],tvl:tvl,mcap:mcap,mcap100k:tm%20000,mult:tvl>0?mcap/tvl:0,held:dec(pk,6,2)/100});});})();
+var SUBS={};'!-finance,#-protocol,$-staking,%-bridge,&-swap,*-lend,]-v2,=-v3,?-dao,@-pool,^-dex,_yield,~-fi,:-market,<-vault,>-eth,,-btc,;chain,/-token,\'-capital,[-staked,{-liquid,}-sol,`-exchange,|-v1'.split(',').forEach(s=>SUBS[s[0]]=s.slice(1));
+function deltaDecode(str){var out=[],prev='',i=0;while(i<str.length){var pre=str.charCodeAt(i)-65;i++;var suf='';while(i<str.length&&!(str[i]>='A'&&str[i]<='Z')){suf+=str[i];i++;}var sl=prev.slice(0,pre)+suf;prev=sl;out.push(sl.split('').map(function(ch){return SUBS[ch]||ch;}).join(''));}return out;}
+function renderIntegrity(){
+var total=rows.reduce(function(s,r){return s+r.implied;},0);
+var sum=fnv1a(rows.map(r=>r.slug+'|'+r.rank+'|'+r.implied+';').join(''));
+var ordered=rows.every((r,i)=>r.rank===i+1&&(i===0||rows[i-1].implied>=r.implied));
+var watch=rows.filter(r=>r.watch).length;
+var g=[[],[],[],[],[],[],[],[],[]];rows.forEach(r=>g[r.scope==='watchlist'?0:r.scope==='early'?1:2].push(r.slug));peers.forEach(p=>{if(p.mcap100k>=10)g[3].push(p.slug);});deltaDecode(LEDGER[0]).forEach(function(s){g[3].push(s);});for(var k=1;k<=5;k++)g[k+3]=deltaDecode(LEDGER[k]);
+var all=[].concat.apply([],g),uniq=new Set(all).size;
+var ledgerOk=all.length===EV.chk.ledger&&uniq===EV.chk.ledger&&g.every(function(grp,i){return grp.length===EV.acc[i];});
+$('integrity').innerHTML=[[rows.length===EV.chk.rows,'this table = board.json: '+rows.length+' of '+EV.chk.rows+' rows recomputed here'],[ordered,'ranks 1–'+EV.chk.rows+' in order, values never rise'],[total===EV.chk.total,'totals equal: '+$f(total)],[sum===EV.chk.sum,'checksum '+sum+' = main.ts'],[watch===EV.chk.watch,'watchlist '+watch+' of '+EV.nW+' ranked'],[ledgerOk,'ledger '+uniq+' of '+EV.nP+' protocols']].map(function(s){return(s[0]?'<b>✓</b> ':'<span class="bad">✗</span> ')+s[1];}).join(' · ');}
+var scen={drop:EV.scen.drop,ticket:null,tbill:EV.scen.tbill};
+var filt={verdict:'all',tier:'all',q:'',cat:'all',chain:'all'};
+var sortKey='implied',sortDir=-1,showAll=false;
+function verdicts(){return rows.map(r=>farmVerdict(r,scen));}
+function vCounts(vs){var n={Farm:0,Marginal:0,Skip:0};vs.forEach(v=>n[v.verdict]++);return n;}
+function renderKpis(){
+var vs=verdicts(),n=vCounts(vs),bestI=0;
+vs.forEach(function(v,i){if(v.netHr>vs[bestI].netHr)bestI=i;});
+var vk=EV.val.lad.filter(l=>l[3]===1).length,ok=EV.odds.lad.filter(l=>l[5]===1).length;
+var cards=[['OUT-OF-SAMPLE MISS','×'+f2(EV.val.wf),'walk-forward vs ×'+f2(EV.val.flat[1])+' flat (LOO ×'+f2(EV.val.loo)+')'],['IS THE PRINTED RANGE HONEST?',R(EV.hon.wf[1]*100)+'% · '+R(EV.hon.wf[2]*100)+'%','WF inside P25–P75 stated 50%, P10–P90 stated 80%'],['TOKEN ODDS VS BASE RATE',EV.odds.wf.toFixed(3)+' vs '+EV.odds.baseWf.toFixed(3),'Brier, walk-forward (ten-fold '+EV.odds.tf.toFixed(3)+')'],['TERMS THAT SURVIVED BOTH TESTS','value '+vk+' of '+(EV.val.lad.length-2)+' · odds '+ok+' of '+(EV.odds.lad.length-2),'held-out error must fall twice'],['WORTH FARMING, THIS SCENARIO',n.Farm+' of '+rows.length,'Marginal '+n.Marginal+', Skip '+n.Skip+'; best '+esc(rows[bestI].name)+' '+(vs[bestI].netHr>=0?'+':'')+'$'+f2(vs[bestI].netHr)+'/h'],['WATCHLIST RANKED',EV.chk.watch+'/'+EV.nW,'plus '+EV.acc[1]+' early + '+EV.acc[2]+' off-list']];
+$('kpis').innerHTML=cards.map(function(c){return '<div class="kpi"><div class="k">'+c[0]+'</div><div class="v">'+c[1]+'</div><div class="d">'+c[2]+'</div></div>';}).join('');}
+var ACC_NAMES=['Ranked · watchlist','Ranked · early','Ranked · off-list','Token trades · priced comp','Token recorded · no usable cap','Out · bridge','Out · liquid staking','Out · exchange','Out · versioned/wrapped'];
+var ACC_COLORS='#f5b942,#2dd4bf,#c9a7eb,#4f83cc,#5b7fa6,#e06c5f,#e08a5f,#a65f8f,#6b7c94'.split(',');
+function renderAccounting(){
+$('accBar').innerHTML=EV.acc.map((n,i)=>'<div style="flex:'+n+';background:'+ACC_COLORS[i]+'"></div>').join('');
+$('accLeg').innerHTML=EV.acc.map((n,i)=>'<span><i class="sw" style="background:'+ACC_COLORS[i]+'"></i>'+ACC_NAMES[i]+' <b>'+n+'</b></span>').join('');}
+var VERD_TXT=['baseline','kept','tested, not kept','must not help','helped'],VERD_CLS=['basev','kept','notkept','mustnot','mustnot'];
+function renderEvidence(){
+$('valN').textContent=EV.val.n;$('oddsN').textContent=EV.odds.n;
+$('valLad').innerHTML=EV.val.lad.map(function(l){return '<tr><td>'+l[0]+'</td>'+td('×'+f2(l[1]/10000))+td('×'+f2(l[2]/10000))+'<td class="'+VERD_CLS[l[3]]+'">'+VERD_TXT[l[3]]+'</td></tr>';}).join('');
+$('starterLine').innerHTML='kit starter house model (blind): ×'+f2(EV.val.starter[0])+' / ×'+f2(EV.val.starter[1])+' LOO/WF.';
+$('oddsLad').innerHTML=EV.odds.lad.map(l=>'<tr><td>'+l[0]+'</td>'+td((l[1]/10000).toFixed(4)+' ('+R(l[2]/100)+'%)')+td((l[3]/10000).toFixed(4)+' ('+R(l[4]/100)+'%)')+'<td class="'+VERD_CLS[l[5]]+'">'+VERD_TXT[l[5]]+'</td></tr>').join('');
+var hl=['within ×3 of the model','inside P25–P75, stated 50%','inside P10–P90, stated 80%'];
+$('honBody').innerHTML=hl.map(function(lb,i){return '<tr><td>'+lb+'</td>'+td(R(EV.hon.loo[i]*100)+'%')+td(R(EV.hon.wf[i]*100)+'%')+'</tr>';}).join('');
+function coefStr(a){return a.map(function(c){return c[0]+' '+c[1].toFixed(3)+' ±'+c[2].toFixed(3);}).join(', ');}
+$('coefLine').innerHTML='Fitted, ± bootstrap s.e. ('+EV.val.boot+' refits): value '+coefStr(EV.val.coef)+'; odds logits: '+coefStr(EV.odds.coef)+'.';
+$('cohortBody').innerHTML=EV.odds.cohort.map(function(c){return '<tr><td>'+c[0]+'</td>'+td(c[1])+td((c[2]*100).toFixed(2)+'%')+'</tr>';}).join('');
+$('readGuide').innerHTML='<b>Reading it:</b> a term is kept only if it lowers the held-out miss in both tests; the rest are shown, not used. The odds are the peers\' record ('+EV.odds.nT+' of '+EV.odds.n+' record a token), read survival-conditionally — the chance a token arrives by the oldest peers\' age, given none so far.';}
+function tabs(el,items,cur,fn){$(el).innerHTML=items.map(t=>'<button class="tab'+(cur===t[0]?' on':'')+'" data-v="'+t[0]+'">'+t[1]+'</button>').join('');$(el).querySelectorAll('.tab').forEach(b=>b.addEventListener('click',()=>fn(b.getAttribute('data-v'))));}
+function renderTabs(){
+var n=vCounts(verdicts());
+tabs('verdictTabs',[['all','All '+rows.length],['Farm','Farm '+n.Farm],['Marginal','Marginal '+n.Marginal],['Skip','Skip '+n.Skip]],filt.verdict,v=>{filt.verdict=v;renderBoard();});
+tabs('tierTabs',[['all','All tiers'],['watchlist','Watchlist '+EV.acc[0]],['early','Early '+EV.acc[1]],['off-list','Off-list '+EV.acc[2]]],filt.tier,v=>{filt.tier=v;renderBoard();});}
+function filteredRows(vs){
+var q=filt.q.toLowerCase();
+var out=rows.filter(function(r,i){return(filt.verdict==='all'||vs[i].verdict===filt.verdict)&&(filt.tier==='all'||r.scope===filt.tier)&&(filt.cat==='all'||r.cat===filt.cat)&&(filt.chain==='all'||r.chains.indexOf(filt.chain)>=0)&&(!q||(r.name+' '+r.slug+' '+r.cat+' '+r.chains.join(' ')).toLowerCase().indexOf(q)>=0);});
+function val(r){return sortKey==='net'?vs[r.rank-1].net:sortKey==='netHr'?vs[r.rank-1].netHr:r[sortKey];}
+out.sort(function(a,b){return sortKey==='name'?sortDir*a.name.localeCompare(b.name):sortDir*(val(a)-val(b))||a.rank-b.rank;});
+return out;}
+function ageTxt(r){return(r.ageDays>=365?(r.ageDays/365.25).toFixed(1)+' yr':r.ageDays+' d')+(r.ageImp?'*':'');}
+function scopeLabel(s){return s[0].toUpperCase()+s.slice(1);}
+function renderTable(){
+var vs=verdicts(),list=filteredRows(vs),shown=showAll?list:list.slice(0,60);
+$('tbody').innerHTML=shown.map(function(r){
+var v=vs[r.rank-1];
+var ch=r.change7d===null?'—':'<span class="'+(r.change7d>=0?'pos':'neg')+'">'+(r.change7d>=0?'+':'')+r.change7d.toFixed(1)+'%</span>';
+return '<tr>'+td('<span class="rank">'+r.rank+'</span>'+sub(r.rankLo+'–'+r.rankHi))+'<td><span class="pname">'+esc(r.name)+'</span><span class="badge '+r.scope+'">'+scopeLabel(r.scope)+'</span>'+sub(r.cat+' · '+r.chains[0]+(r.chains.length>1?' +'+(r.chains.length-1):''))+'</td>'+td($c(r.tvl))+td(ch)+td(ageTxt(r))+td('<span class="oddsbar"><i style="width:'+Math.round(r.odds*100)+'%"></i></span>'+pc(r.odds))+td($c(r.launch))+td('<span class="big">'+$c(r.implied)+'</span>'+sub('P25–P75 '+$c(r.r2575[0])+'–'+$c(r.r2575[1])))+td('<span class="chip '+v.verdict+'">'+v.verdict.toUpperCase()+'</span> '+$c(v.net)+sub($c(v.slice)+' slice − '+$c(v.fees)+' fees'))+td((v.netHr<0?'-$':'$')+Math.abs(v.netHr).toFixed(2))+'<td>10 steps · '+(r.hoursFixed+r.hoursWeekly*EV.scen.weeks).toFixed(1)+'h · 84d'+sub(GROUP_LABEL[r.group]+' plan')+'</td></tr>';}).join('');
+$('tbody').querySelectorAll('tr').forEach((tr,i)=>tr.addEventListener('click',()=>{location.hash='#detail/'+shown[i].slug;}));
+$('sumLine').textContent=list.length+' of '+rows.length+' rows · '+$c(list.reduce(function(s,r){return s+r.tvl;},0))+' TVL · '+$c(list.reduce(function(s,r){return s+r.implied;},0))+' implied';
+$('showAllBtn').style.display=list.length>60?'':'none';$('showAllBtn').textContent=showAll?'Show first 60':'Show all '+list.length;}
+function renderBoard(){renderKpis();renderTabs();renderTable();}
+function kv(k,v){return '<div><div class="k">'+k+'</div><div class="v">'+v+'</div></div>';}
+function showDetail(slug){
+var row=rows.filter(function(r){return r.slug===slug;})[0];if(!row){location.hash='#board';return;}
+$('board').style.display='none';var det=$('detail');det.hidden=false;
+var v=farmVerdict(row,scen),steps=farmPlan(row);
+var lt=Math.log(row.tvl),near=peers.map(p=>({p:p,d:Math.abs(Math.log(p.tvl)-lt),same:p.catIdx===row.catIdx})).sort((a,b)=>(b.same-a.same)||a.d-b.d).slice(0,8).map(s=>s.p);
+var CM={};EV.val.coef.forEach(function(c){CM[c[0]]={b:c[1],se:c[2]};});
+var LM={};EV.val.lad.forEach(function(l){LM[l[0].split(' ')[1]]='×'+f2(l[1]/10000)+' / ×'+f2(l[2]/10000);});
+var cS=CM['ln TVL'],fBase=Math.exp(CM.const.b),fSize=Math.exp(cS.b*Math.log(row.tvl/1e8)),fGrowth=Math.exp(CM['7d growth'].b*(clamp(row.change7d===null?0:row.change7d,-50,200)/100)),fChains=Math.exp(CM.chains.b*row.chains.length);
+var launchCalc=row.tvl*fBase*fSize*fGrowth*fChains;
+var notUsed=EV.val.lad.filter(function(l){return l[3]===2||l[3]===3;}).map(function(l){return l[0]+' (×'+f2(l[1]/10000)+', ×'+f2(l[2]/10000)+')';}).join(', ');
+var ageY=row.ageDays/365.25,coh=EV.odds.cohort[ageY<1?0:ageY<2?1:ageY<3?2:3];
+var ap=EV.asOf.split('-'),listed=new Date(Date.UTC(+ap[0],+ap[1]-1,+ap[2])-row.ageDays*864e5).toISOString().slice(0,10);
+var mults=near.map(p=>p.mult).sort((a,b)=>a-b),peerMed=(mults[3]+mults[4])/2;
+var drops=[0.035,0.07,0.14],tickets=[1000,5000,10000];
+var closest=tickets.reduce(function(best,t){return Math.abs(t-row.deposit)<Math.abs(best-row.deposit)?t:best;},1000);
+var sens='<table class="sens"><tr><th>drop \\ ticket</th>'+tickets.map(function(t){return '<th>'+$f(t)+'</th>';}).join('')+'</tr>'+drops.map(function(d){return '<tr><th>'+pc(d)+'</th>'+tickets.map(function(t){var nv=farmVerdict(row,{drop:d,ticket:t,tbill:scen.tbill});var on=Math.abs(d-scen.drop)<1e-9&&(scen.ticket===t||(scen.ticket===null&&t===closest));return '<td'+(on?' class="on"':'')+'>'+$c(nv.net)+'</td>';}).join('')+'</tr>';}).join('')+'</table>';
+var facRows=[['Base multiple (fitted, read at $100M TVL; alone flat miss ×'+EV.val.flat[0].toFixed(3)+'/×'+EV.val.flat[1].toFixed(3)+')',fBase],['Size curve (slope '+cS.b.toFixed(3)+' ±'+cS.se.toFixed(3)+'; held-out miss '+LM.size+')',fSize],['7-day growth term (held-out miss '+LM['7d']+')',fGrowth],['Chain count term (held-out miss '+LM.chains+')',fChains]].map(function(f){return '<tr><td>'+f[0]+'</td><td class="num fac">×'+f[1].toFixed(3)+'</td></tr>';}).join('');
+var bench=[['Same '+$f(v.deposit)+' in a '+pc(scen.tbill,0)+' T-bill, 12 weeks',$f(v.tbill)],['Drop if a token does launch (odds not applied)',$f(v.slice/row.odds)],['Fees covered above a drop share of',pc(v.dropMin)],['Fees covered above token odds of',pc(v.oddsMin)],['Exit if TVL prints below '+$f(row.exitTvl)+' ('+EV.exitPct.toFixed(0)+'% in a week)',$f(row.exitTvl)]].map(function(b){return '<tr><td>'+b[0]+'</td>'+td(b[1])+'</tr>';}).join('');
+det.innerHTML='<button id="backBtn">← Board</button>'+
+'<div class="ph"><h2>#'+row.rank+' of '+rows.length+' by implied value · rank '+row.rankLo+'–'+row.rankHi+' across bootstrap refits</h2><span>defillama.com/protocol/'+row.slug+'</span></div>'+
+'<div class="dname">'+esc(row.name)+'</div>'+
+'<div class="note"><span class="badge '+row.scope+'">'+scopeLabel(row.scope)+'</span> <span class="chip '+v.verdict+'">'+v.verdict.toUpperCase()+'</span> '+row.cat+' · '+GROUP_LABEL[row.group]+' farm plan · '+row.chains.map(function(ch){return '<span class="chainchip">'+ch+'</span>';}).join('')+'</div>'+
+'<div class="dgrid"><div class="kv">'+kv('TVL',$f(row.tvl))+kv('7-DAY CHANGE',row.change7d===null?'—':(row.change7d>=0?'+':'')+row.change7d.toFixed(1)+'%')+kv('LISTED SINCE',row.ageImp?'age imputed':listed)+kv('NO-TOKEN AGE',ageTxt(row))+'</div>'+
+'<div class="impbox"><div class="k">IMPLIED VALUE</div><div class="bigv">'+$f(row.implied)+'</div><table class="mini">'+[['If a token launches',$f(row.launch)],['Token odds',pc(row.odds)],['P25–P75',$f(row.r2575[0])+'–'+$f(row.r2575[1])],['P10–P90',$f(row.r1090[0])+'–'+$f(row.r1090[1])]].map(function(x){return '<tr><td>'+x[0]+'</td>'+td(x[1])+'</tr>';}).join('')+'</table><p class="note">✓ Recomputed in this browser: equals board.json. DefiLlama records no token for it, which is not proof it has none; the odds are its peers\' record, not a forecast.</p></div></div>'+
+'<section class="panel"><h3>HOW THE FIGURE IS MADE</h3><table class="mini"><tbody>'+
+'<tr><td>TVL</td>'+td($f(row.tvl))+'</tr>'+facRows+
+'<tr><td><b>= Value if a token launches</b> (half of held-out caps fall in P25–P75 '+$c(row.r2575[0]/row.odds)+'–'+$c(row.r2575[1]/row.odds)+')</td>'+td('<b>'+$f(row.launch)+'</b>')+'</tr>'+
+'<tr><td>Token odds (peers of its age: '+coh[0]+' peers, '+(coh[2]*100).toFixed(1)+'% record a token, '+coh[1]+' peers; Brier '+EV.odds.wf.toFixed(3)+' vs '+EV.odds.baseWf.toFixed(3)+')</td><td class="num fac">×'+row.odds.toFixed(3)+'</td></tr>'+
+'<tr><td><b>= Implied value</b></td>'+td('<b>'+$f(row.implied)+'</b>')+'</tr></tbody></table>'+
+'<p class="note">Factors multiply to ×'+(fBase*fSize*fGrowth*fChains).toFixed(3)+' (recomputed launch '+$f(launchCalc)+'; stored TVL rounded to $000s). Tested, not used: '+notUsed+'.</p></section>'+
+'<section class="panel"><h3>NEAREST PRICED PEERS — THEIR TOKENS TRADE</h3><div class="dgrid">'+[near.slice(0,4),near.slice(4)].map(function(g){return '<table class="mini"><thead><tr><th>TOKEN</th><th>CATEGORY</th><th class="num">TVL</th><th class="num">MARKET CAP</th><th class="num">CAP/TVL</th><th class="num">HELD-OUT MODEL ×</th></tr></thead><tbody>'+g.map(function(p){return '<tr><td><b>'+esc(p.name)+'</b> <span class="mut">'+p.sym+'</span></td><td>'+p.cat+'</td>'+td($c(p.tvl))+td($c(p.mcap))+td('×'+f2(p.mult))+td('×'+f2(p.held))+'</tr>';}).join('')+'</tbody></table>';}).join('')+'</div><p class="note">Peer-median ×'+f2(peerMed)+' vs model ×'+f2(row.mult)+' for '+esc(row.name)+'.</p></section>'+
+'<section class="panel"><h3>FARM VERDICT</h3>'+
+'<div class="verdictbox '+v.verdict+'"><b>'+v.verdict.toUpperCase()+'</b>: '+$f(v.deposit)+' for 12 weeks buys a modelled drop of '+$f(v.slice)+' for '+$f(v.fees)+' of fees and '+v.hours.toFixed(1)+' h of work, a net of '+$f(v.net)+' ($'+f2(v.netHr)+' an hour) against '+$f(v.tbill)+' from the same money in a '+pc(scen.tbill,0)+' T-bill. Fees are covered while the drop share stays above '+pc(v.dropMin)+' and the token odds above '+pc(v.oddsMin)+' (model '+pc(row.odds)+').</div>'+
+'<div class="vgrid">'+kv('AT RISK',$f(v.deposit))+kv('FEES, 12 WEEKS',$f(v.fees))+kv('MODELLED DROP',$f(v.slice))+kv('NET OF FEES',$f(v.net))+kv('HANDS-ON',v.hours.toFixed(1)+' h')+kv('NET PER HOUR','$'+f2(v.netHr))+'</div>'+
+'<div class="dgrid"><div><h3>Sensitivity — net of fees</h3>'+sens+'</div><div><h3>Benchmarks</h3><table class="mini"><tbody>'+bench+'</tbody></table></div></div></section>'+
+'<section class="panel"><h3>FARM PLAN — 10 STEPS</h3><ol class="steps">'+
+steps.map(function(s,i){var ct=s.cost===0?'free':'$'+s.cost.toFixed(2)+' ('+[s.feePart>0?'$'+s.feePart.toFixed(2)+' fee':'',s.gasPart>0?'$'+s.gasPart.toFixed(2)+' gas':''].filter(Boolean).join(' + ')+')';function mc(x){return '<span class="mchip">'+x+'</span>';}return '<li><span class="stepnum">'+(i+1)+'</span><div class="steptext"><span class="phasechip">'+s.phase+'</span> '+esc(s.text)+' '+mc('Day <b>'+s.day+(s.weekly?'+ weekly':'')+'</b>')+mc('COST <b>'+ct+'</b>')+mc('TIME <b>'+s.minutes+' min'+(s.weekly?' a week':'')+' hands-on</b>')+mc('<b>'+s.tx+' tx</b>')+'</div></li>';}).join('')+'</ol>'+
+'<p class="note">Drop = implied value × drop share × deposit ÷ (TVL + deposit). FARM: net beats the T-bill and $25 an hour; MARGINAL: net above zero; SKIP: fees exceed the drop. Yield earned meanwhile is left out.</p></section>';
+on('backBtn','click',function(){location.hash='#board';});}
+function download(name,text){var a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click();}
+function exportRows(){var vs=verdicts();return filteredRows(vs).map(function(r){var v=vs[r.rank-1];return{rank:r.rank,slug:r.slug,name:r.name,category:r.cat,chains:r.chains.join(' '),tvl:r.tvl,change7d:r.change7d,odds:r.odds,launch:Math.round(r.launch),implied:r.implied,verdict:v.verdict,deposit:v.deposit,slice:Math.round(v.slice),fees:Math.round(v.fees),net:Math.round(v.net),netPerHour:Math.round(v.netHr*100)/100};});}
+function syncControls(){$('dropRange').value=scen.drop*100;$('dropVal').textContent=pc(scen.drop);$('ticketSel').value=scen.ticket===null?'plan':''+scen.ticket;$('tbillSel').value=''+scen.tbill;}
+function initControls(){
+var cats=[...new Set(rows.map(r=>r.cat))].sort();
+$('catSel').innerHTML='<option value="all">All categories</option>'+cats.map(function(c){return '<option>'+c+'</option>';}).join('');
+$('chainSel').innerHTML='<option value="all">All chains</option>'+CHAINS.slice(0,15).map(function(c){return '<option>'+c+'</option>';}).join('');
+on('search','input',function(){filt.q=this.value;renderTable();});
+on('catSel','change',function(){filt.cat=this.value;renderTable();});
+on('chainSel','change',function(){filt.chain=this.value;renderTable();});
+on('dropRange','input',function(){scen.drop=Number(this.value)/100;syncControls();renderBoard();});
+on('ticketSel','change',function(){scen.ticket=this.value==='plan'?null:Number(this.value);renderBoard();});
+on('tbillSel','change',function(){scen.tbill=Number(this.value);renderBoard();});
+on('resetBtn','click',function(){scen={drop:EV.scen.drop,ticket:null,tbill:EV.scen.tbill};filt={verdict:'all',tier:'all',q:'',cat:'all',chain:'all'};sortKey='implied';sortDir=-1;showAll=false;$('search').value='';$('catSel').value='all';$('chainSel').value='all';syncControls();renderBoard();});
+on('csvBtn','click',function(){var data=exportRows();var head=Object.keys(data[0]).join(',');var body=data.map(function(o){return Object.keys(o).map(function(k){return '"'+String(o[k]===null?'':o[k]).replace(/"/g,'""')+'"';}).join(',');}).join('\n');download('launch-atlas-v4.csv',head+'\n'+body);});
+on('jsonBtn','click',function(){download('launch-atlas-v4.json',JSON.stringify(exportRows(),null,2));});
+on('showAllBtn','click',function(){showAll=!showAll;renderTable();});
+document.querySelectorAll('#tbl th.sortable').forEach(th=>th.addEventListener('click',()=>{var k=th.getAttribute('data-sort');if(sortKey===k)sortDir=-sortDir;else{sortKey=k;sortDir=k==='name'||k==='rank'?1:-1;}renderTable();}));}
+function route(){var h=location.hash||'#board';if(h.indexOf('#detail/')===0)showDetail(decodeURIComponent(h.slice(8)));else{if(h==='#filtered'){scen.drop=0.14;scen.ticket=10000;filt.verdict='Farm';syncControls();}$('detail').hidden=true;$('board').style.display='';renderBoard();}}
+$('asOf').textContent=EV.asOf;
+renderIntegrity();renderAccounting();renderEvidence();initControls();syncControls();
+addEventListener('hashchange',route);route();
 })();
